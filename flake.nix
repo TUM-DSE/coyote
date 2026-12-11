@@ -22,6 +22,8 @@
           control-fanout = check "/tests/control_fanout/check.nix";
           axis-decoupler = check "/tests/axis_decoupler/check.nix";
           app-pr-ioctl = check "/tests/reconfig_app/check.nix";
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          driver-module = check "/tests/driver/check.nix";
         }
       );
     };
