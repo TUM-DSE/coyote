@@ -64,6 +64,7 @@ $(DRIVER_MODULE)-objs := src/coyote_driver.o \
                          src/reconfig/reconfig_hw.o \
                          src/reconfig/reconfig_isr.o \
                          src/reconfig/reconfig_mem.o \
+                         src/reconfig/reconfig_app_ioctl.o \
                          src/reconfig/reconfig_ops.o \
                          src/vfpga/vfpga_gup.o \
                          src/vfpga/vfpga_hw.o \

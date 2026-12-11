@@ -35,7 +35,7 @@ static void app_reconfig_clear_completion(void *context) {
     atomic_set(&device->wait_rcnfg, FLAG_CLR);
 }
 
-static void app_reconfig_decouple(void *context, uint32_t mask) {
+static void app_reconfig_decouple(void *context, unsigned int mask) {
     struct reconfig_dev *device = context;
     device->bd_data->shell_cnfg->reconfig_dcpl_app_set = mask;
 }
@@ -56,10 +56,11 @@ static int app_reconfig_wait_interruptible(void *context) {
 static int app_reconfig_wait_uninterruptible(void *context) {
     struct reconfig_dev *device = context;
     /* PR cannot be cancelled safely: remain decoupled until its IRQ arrives. */
-    return wait_event(
+    wait_event(
         device->waitqueue_rcnfg,
         atomic_read(&device->wait_rcnfg) == FLAG_SET
     );
+    return 0;
 }
 
 static void app_reconfig_clear_completed(void *context) {
@@ -76,7 +77,7 @@ static int app_reconfig_wait(void *context) {
     );
 }
 
-static void app_reconfig_couple(void *context, uint32_t mask) {
+static void app_reconfig_couple(void *context, unsigned int mask) {
     struct reconfig_dev *device = context;
     device->bd_data->shell_cnfg->reconfig_dcpl_app_clr = mask;
 }

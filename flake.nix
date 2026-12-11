@@ -21,6 +21,7 @@
           debug-reset = check "/tests/debug_reset_copies/check.nix";
           control-fanout = check "/tests/control_fanout/check.nix";
           axis-decoupler = check "/tests/axis_decoupler/check.nix";
+          app-pr-ioctl = check "/tests/reconfig_app/check.nix";
         }
       );
     };

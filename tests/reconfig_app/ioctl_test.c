@@ -38,7 +38,7 @@ static void mock_clear_completion(void *context) {
     mock->completion_resets++;
     mock->completion_pending = 0;
 }
-static void mock_decouple(void *context, uint32_t mask) {
+static void mock_decouple(void *context, unsigned int mask) {
     struct mock *mock = context;
     mock->sets++;
     mock->decouple_mask = mask;
@@ -76,7 +76,7 @@ static int mock_wait(void *context) {
         mock_clear_completed
     );
 }
-static void mock_couple(void *context, uint32_t mask) {
+static void mock_couple(void *context, unsigned int mask) {
     struct mock *mock = context;
     assert(!mock->completion_pending);
     mock->coupled++;
@@ -141,7 +141,7 @@ static void test_interrupted_wait_finishes_before_coupling(void) {
     struct mock mock = {.wait_result = -ERESTARTSYS};
     const unsigned long args[5] = {0, 4096, 1, 4, 6};
 
-    assert(coyote_reconfigure_app(&mock, args, 8, 16, &ops) == -ERESTARTSYS);
+    assert(coyote_reconfigure_app(&mock, args, 8, 16, &ops) == -EINTR);
     assert(mock.waits == 1 && mock.coupled == 1);
     assert(mock.couple_mask == (1U << 6));
     assert(mock.completion_pending == 0);
