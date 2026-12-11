@@ -619,6 +619,18 @@ proc app_link_integrity_validate_region_layout {partition_paths} {
         foreach primitive $primitives {
             set name [app_link_integrity_property $primitive NAME true]
             if {![dict exists $memberships $name]} {
+                # Device subprimitives inherit their logical primitive's
+                # assignment. In a split layout, the RP root alone does not
+                # prove that an otherwise unassigned fabric cell is legal.
+                set ancestor [file dirname $name]
+                while {$ancestor ne $path && $ancestor ne "."} {
+                    if {[dict exists $memberships $ancestor]} {
+                        dict set memberships $name [dict get $memberships $ancestor]
+                        break
+                    }
+                    set ancestor [file dirname $ancestor]
+                }
+                if {[dict exists $memberships $name]} {continue}
                 if {$primary_child eq "" && $parent_contains_rp} {
                     dict set memberships $name parent
                 } else {

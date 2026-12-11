@@ -389,6 +389,8 @@ set ::native_routes [dict create \
     inst_shell/inst_dynamic/inst_user_wrapper_0 {INT_X0Y0 NODE_X0Y0} \
     inst_shell/inst_dynamic/inst_user_wrapper_1 {INT_X1Y0 NODE_X1Y0}]
 set ::native_parent_only false
+set ::native_internal_primitive false
+set ::native_orphan_primitive false
 set ::native_overlaps [dict create \
     inst_shell/inst_dynamic/inst_user_wrapper_0 {} \
     inst_shell/inst_dynamic/inst_user_wrapper_1 {}]
@@ -407,7 +409,12 @@ proc get_cells {args} {
         set filter [lindex $args end]
         foreach key {rp0 rp1} {
             set rp [dict get $::native_layout $key]
-            if {[string first $rp $filter] >= 0} {return [list "$rp/GND" "$rp/lut"]}
+            if {[string first $rp $filter] >= 0} {
+                set primitives [list "$rp/GND" "$rp/lut"]
+                if {$::native_internal_primitive} {lappend primitives "$rp/lut/device_internal"}
+                if {$::native_orphan_primitive} {lappend primitives "$rp/unassigned/device_internal"}
+                return $primitives
+            }
         }
         return {}
     }
@@ -462,6 +469,15 @@ proc get_dfx_footprint {kind args} {
 }
 set native_partitions [list [dict get $::native_layout rp0] [dict get $::native_layout rp1]]
 app_link_integrity_validate_region_layout $native_partitions
+set ::native_internal_primitive true
+app_link_integrity_validate_region_layout $native_partitions
+set ::native_orphan_primitive true
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "no primary/parent pblock membership" $reason] < 0} {
+    error "Unassigned primitive hierarchy passed native membership validation: $reason"
+}
+set ::native_internal_primitive false
+set ::native_orphan_primitive false
 set original_sites $::native_sites
 set ::native_parent_only true
 dict set ::native_sites pblock_inst_user_wrapper_0 {SLICE_X0Y0}
