@@ -159,6 +159,17 @@ set(EN_NET_0 1 CACHE STRING "QSFP port 0")
 # Use QSFP port 1
 set(EN_NET_1 0 CACHE STRING "QSFP port 1")
 
+# Aurora 64B/66B on QSFP1 (4 lanes @ 25.78125 Gbps). The shell instantiates the
+# Aurora IP on QSFP1 (CMAC may stay on QSFP0 with EN_NET_0=1); its 256-bit AXIS
+# reaches vFPGA 0 as axis_aurora_rx / axis_aurora_tx (examples/14_aurora_loopback).
+set(EN_AURORA_1 0 CACHE STRING "Enable Aurora 64B/66B on QSFP1")
+set(N_AURORA_AXI 1 CACHE STRING "Number of Aurora streams per vFPGA (always 1)")
+
+# Aurora and CMAC on QSFP1 want the same cage.
+if(EN_AURORA_1 AND EN_NET_1)
+    message(FATAL_ERROR "EN_AURORA_1 and EN_NET_1 both enabled; both want the QSFP1 cage.")
+endif()
+
 ##
 ## RECONFIGURATION
 ##

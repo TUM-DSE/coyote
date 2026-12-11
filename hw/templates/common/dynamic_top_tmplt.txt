@@ -105,6 +105,14 @@ module design_dynamic_top #(
     metaIntf.m                                  m_filter_config,
 {% endif %}
 
+{% if cnfg.en_aurora_1 %}
+    // Aurora 64B/66B (256-bit AXIS, aclk domain, status sidebands)
+    AXI4S.s                                     s_aurora_rx,
+    AXI4S.m                                     m_aurora_tx,
+    input  wire                                 aurora_channel_up,
+    input  wire[3:0]                            aurora_lane_up,
+{% endif %}
+
 {% if cnfg.en_wb %}
     // Writeback
     metaIntf.m                                  m_wback,
@@ -1192,6 +1200,21 @@ module design_dynamic_top #(
         .filter_config_data(m_filter_config.data),
         .filter_config_ready(m_filter_config.ready),
         .filter_config_valid(m_filter_config.valid),
+{% endif %}
+
+{% if (cnfg.en_aurora_1) and i == 0 %}
+        .aurora_rx_tdata(s_aurora_rx.tdata),
+        .aurora_rx_tkeep(s_aurora_rx.tkeep),
+        .aurora_rx_tlast(s_aurora_rx.tlast),
+        .aurora_rx_tready(s_aurora_rx.tready),
+        .aurora_rx_tvalid(s_aurora_rx.tvalid),
+        .aurora_tx_tdata(m_aurora_tx.tdata),
+        .aurora_tx_tkeep(m_aurora_tx.tkeep),
+        .aurora_tx_tlast(m_aurora_tx.tlast),
+        .aurora_tx_tready(m_aurora_tx.tready),
+        .aurora_tx_tvalid(m_aurora_tx.tvalid),
+        .aurora_channel_up(aurora_channel_up),
+        .aurora_lane_up(aurora_lane_up),
 {% endif %}
 
 {% if cnfg.fpga_arch == 'ultrascale_plus' %}

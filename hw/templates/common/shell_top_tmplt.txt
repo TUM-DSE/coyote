@@ -873,6 +873,45 @@ module shell_top (
 {% endif %}
 		
 {% endif %}
+{% if cnfg.en_aurora_1 %}
+    // ================-----------------------------------------------------------------
+    // AURORA 64B/66B (parallel to CMAC, occupies QSFP1)
+    // ================-----------------------------------------------------------------
+    // Rendered independently of en_net: Aurora owns QSFP1 with EN_NET disabled.
+    // 256-bit AXI4-Stream user interface, aclk domain after CDC inside aurora_module.
+    AXI4S #(.AXI4S_DATA_BITS(256)) aurora_rx ();
+    AXI4S #(.AXI4S_DATA_BITS(256)) aurora_tx ();
+
+    // Aurora status (aclk domain)
+    logic        aurora_channel_up;
+    logic [3:0]  aurora_lane_up;
+    logic        aurora_hard_err;
+    logic        aurora_soft_err;
+    logic        aurora_mmcm_not_locked;
+    logic        aurora_gt_pll_lock;
+
+    aurora_module inst_aurora_module (
+        .init_clk        (dclk),
+        .sys_reset       (sys_reset),
+        .aclk            (aclk),
+        .aresetn         (aresetn),
+        .gt_refclk_p     (gt1_refclk_p),
+        .gt_refclk_n     (gt1_refclk_n),
+        .gt_rxp_in       (gt1_rxp_in),
+        .gt_rxn_in       (gt1_rxn_in),
+        .gt_txp_out      (gt1_txp_out),
+        .gt_txn_out      (gt1_txn_out),
+        .m_aurora_rx     (aurora_rx),
+        .s_aurora_tx     (aurora_tx),
+        .channel_up      (aurora_channel_up),
+        .lane_up         (aurora_lane_up),
+        .hard_err        (aurora_hard_err),
+        .soft_err        (aurora_soft_err),
+        .mmcm_not_locked (aurora_mmcm_not_locked),
+        .gt_pll_lock     (aurora_gt_pll_lock)
+    );
+{% endif %}
+
 {% if cnfg.en_card %}
     // ================-----------------------------------------------------------------
     // MEMORY STACK
@@ -1530,6 +1569,13 @@ module shell_top (
         .s_tx_sniffer(tx_sniffer),
         .m_filter_config(filter_config),
 {% endif %}
+{% if cnfg.en_aurora_1 %}
+        .s_aurora_rx(aurora_rx),
+        .m_aurora_tx(aurora_tx),
+        .aurora_channel_up(aurora_channel_up),
+        .aurora_lane_up(aurora_lane_up),
+{% endif %}
+
 {% if cnfg.en_wb %}
         .m_wback(wback),
 {% endif %}

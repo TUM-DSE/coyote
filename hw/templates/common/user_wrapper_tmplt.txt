@@ -192,6 +192,23 @@ module design_user_wrapper_{{ c_reg }} (
     (* io_buffer_type = "none" *) output logic                                filter_config_valid,
 {% endif %}
 
+{% if (cnfg.en_aurora_1) and c_reg == 0 %}
+    // Aurora 64B/66B AXI4-Stream (256-bit user-side, aclk domain). Single-vFPGA
+    // routing: bound to wrapper instance 0 only (mirrors bypass pattern).
+    (* io_buffer_type = "none" *) input  logic[255:0]                         aurora_rx_tdata,
+    (* io_buffer_type = "none" *) input  logic[31:0]                          aurora_rx_tkeep,
+    (* io_buffer_type = "none" *) input  logic                                aurora_rx_tlast,
+    (* io_buffer_type = "none" *) output logic                                aurora_rx_tready,
+    (* io_buffer_type = "none" *) input  logic                                aurora_rx_tvalid,
+    (* io_buffer_type = "none" *) output logic[255:0]                         aurora_tx_tdata,
+    (* io_buffer_type = "none" *) output logic[31:0]                          aurora_tx_tkeep,
+    (* io_buffer_type = "none" *) output logic                                aurora_tx_tlast,
+    (* io_buffer_type = "none" *) input  logic                                aurora_tx_tready,
+    (* io_buffer_type = "none" *) output logic                                aurora_tx_tvalid,
+    (* io_buffer_type = "none" *) input  logic                                aurora_channel_up,
+    (* io_buffer_type = "none" *) input  logic[3:0]                           aurora_lane_up,
+{% endif %}
+
 {% if cnfg.fpga_arch == 'ultrascale_plus' %}
     // Debug
     (* io_buffer_type = "none" *) input  logic                                S_BSCAN_drck,
@@ -490,6 +507,23 @@ module design_user_wrapper_{{ c_reg }} (
     assign filter_config.data        = filter_config_data;
     assign filter_config.ready       = filter_config_ready;
     assign filter_config.valid       = filter_config_valid;
+{% endif %}
+
+{% if (cnfg.en_aurora_1) and c_reg == 0 %}
+    AXI4S #(.AXI4S_DATA_BITS(256)) axis_aurora_rx (.*);
+    AXI4S #(.AXI4S_DATA_BITS(256)) axis_aurora_tx (.*);
+
+    assign axis_aurora_rx.tdata      = aurora_rx_tdata;
+    assign axis_aurora_rx.tkeep      = aurora_rx_tkeep;
+    assign axis_aurora_rx.tlast      = aurora_rx_tlast;
+    assign axis_aurora_rx.tvalid     = aurora_rx_tvalid;
+    assign aurora_rx_tready          = axis_aurora_rx.tready;
+
+    assign aurora_tx_tdata           = axis_aurora_tx.tdata;
+    assign aurora_tx_tkeep           = axis_aurora_tx.tkeep;
+    assign aurora_tx_tlast           = axis_aurora_tx.tlast;
+    assign aurora_tx_tvalid          = axis_aurora_tx.tvalid;
+    assign axis_aurora_tx.tready     = aurora_tx_tready;
 {% endif %}
 
 {% if cnfg.en_user_reg %}
@@ -1112,6 +1146,12 @@ module design_user_wrapper_{{ c_reg }} (
         .axis_rx_sniffer(rx_sniffer),
         .axis_tx_sniffer(tx_sniffer),
         .filter_config(filter_config),
+    {% endif %}
+    {% if (cnfg.en_aurora_1) and c_reg == 0 %}
+        .axis_aurora_rx(axis_aurora_rx),
+        .axis_aurora_tx(axis_aurora_tx),
+        .aurora_channel_up(aurora_channel_up),
+        .aurora_lane_up(aurora_lane_up),
     {% endif %}
         .aclk(aclk),
 	    .aresetn(aresetn)

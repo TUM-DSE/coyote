@@ -104,6 +104,8 @@ set cfg(en_net_0)               ${EN_NET_0}
 set cfg(en_net_1)               ${EN_NET_1}
 set cfg(en_net)                 ${EN_NET}   
 set cfg(qsfp)                   ${QSFP}
+set cfg(en_aurora_1)            ${EN_AURORA_1}
+set cfg(n_aurora_axi)           ${N_AURORA_AXI}
 set cfg(pmtu_host)              ${PMTU_HOST}
 set cfg(pmtu_card)              ${PMTU_CARD}
 set cfg(pmtu_rdma)              ${PMTU_RDMA}

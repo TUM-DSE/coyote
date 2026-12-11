@@ -89,6 +89,13 @@ module design_user_logic_c{{ c_cnfg }}_{{ c_reg }} (
     metaIntf.m                  filter_config,
 {% endif %}
 
+{% if (cnfg.en_aurora_1) and c_reg == 0 %}
+    AXI4S.s                     axis_aurora_rx,
+    AXI4S.m                     axis_aurora_tx,
+    input  wire                 aurora_channel_up,
+    input  wire[3:0]            aurora_lane_up,
+{% endif %}
+
     // Clock and reset
     input  wire                 aclk,
     input  wire[0:0]            aresetn
