@@ -36,6 +36,10 @@ if {[catch {
 
 # Config
 source "${CMAKE_BINARY_DIR}/base.tcl"
+if {$cfg(validate_region_layout) eq 1} {
+    set initial_error_count [get_msg_config -severity ERROR -count]
+    set initial_xdc_rejections [get_msg_config -id {Designutils 20-1307} -count]
+}
 file delete -force "$dcp_dir/dynamic_route_complete"
 
 ########################################################################################################
@@ -105,6 +109,8 @@ if {$cfg(validate_region_layout) eq 1} {
         lappend layout_partitions "inst_shell/inst_dynamic/inst_user_wrapper_$j"
     }
     app_link_integrity_validate_region_layout $layout_partitions
+    require_clean_application_link $initial_error_count $initial_xdc_rejections \
+        "$rprt_dir/config_0/application_partition_drc.rpt"
 }
 
 # Inter-vFPGA P2P (Network-3): validate the shell's NoC endpoints on the linked

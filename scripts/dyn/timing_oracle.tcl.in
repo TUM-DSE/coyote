@@ -34,6 +34,10 @@
 if {[catch {
 
 source "${CMAKE_BINARY_DIR}/base.tcl"
+if {$cfg(validate_region_layout) eq 1} {
+    set initial_error_count [get_msg_config -severity ERROR -count]
+    set initial_xdc_rejections [get_msg_config -id {Designutils 20-1307} -count]
+}
 
 proc json_escape {value} {
     return [string map [list \\ \\\\ \" \\\" \n \\n \r \\r \t \\t] $value]
@@ -244,6 +248,8 @@ if {$cfg(fpga_arch) eq "ultrascale_plus"} {
     if {$cfg(validate_region_layout) eq 1} {
         source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
         app_link_integrity_validate_region_layout $reconfig_partitions
+        require_clean_application_link $initial_error_count $initial_xdc_rejections \
+            "$rprt_dir/timing_oracle/application_partition_drc.rpt"
     }
 } else {
     error "Unsupported FPGA architecture for the shell timing oracle: $cfg(fpga_arch)"

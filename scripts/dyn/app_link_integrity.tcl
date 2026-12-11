@@ -540,9 +540,13 @@ proc app_link_integrity_validate_region_layout {partition_paths} {
             error "Expected exactly one application partition $path, found [llength $cells]"
         }
         set cell [lindex $cells 0]
-        set pblocks [get_pblocks -quiet -of_objects $cell]
+        # Vivado may omit parent Pblocks from get_pblocks -of_objects when
+        # fabric descendants belong to the primary child; the XDC name is stable.
+        set tail [lindex [split $path /] end]
+        set pblock_name "pblock_$tail"
+        set pblocks [get_pblocks -quiet $pblock_name]
         if {[llength $pblocks] != 1} {
-            error "Expected exactly one primary parent pblock for $path, found [llength $pblocks]"
+            error "Expected exactly one application pblock $pblock_name, found [llength $pblocks]"
         }
         set pblock [lindex $pblocks 0]
         set pblock_name [app_link_integrity_property $pblock NAME true]
@@ -550,12 +554,14 @@ proc app_link_integrity_validate_region_layout {partition_paths} {
         if {[llength $sites] == 0} {
             error "Application pblock $pblock_name has no native sites after link"
         }
-        set parent [app_link_integrity_property $pblock PARENT true]
+        set parent [app_link_integrity_property $pblock PARENT]
+        # Parent-only layouts (empty clockRanges) intentionally have no child.
         set children [get_pblocks -quiet -filter "PARENT == $pblock_name"]
         if {[llength $children] > 1} {
             error "Application pblock $pblock_name has multiple primary child pblocks"
         }
         set primary_child ""
+        set primary_cells {}
         if {[llength $children] == 1} {
             set primary_child [lindex $children 0]
             if {[app_link_integrity_property $primary_child PARENT true] ne $pblock_name} {
@@ -564,12 +570,64 @@ proc app_link_integrity_validate_region_layout {partition_paths} {
             if {[llength [get_sites -quiet -of_objects $primary_child]] == 0} {
                 error "Primary pblock [app_link_integrity_property $primary_child NAME true] has no native sites"
             }
+            if {[llength [get_sites -quiet -of_objects $primary_child \
+                -filter {SITE_TYPE == SLICEL || SITE_TYPE == SLICEM}]] == 0} {
+                error "Primary pblock for $path has no native SLICE fabric sites"
+            }
+            set primary_cells [get_cells -quiet -of_objects $primary_child]
+            if {[llength $primary_cells] == 0} {
+                error "Native primary pblock membership is empty for $path"
+            }
         }
         set clock_sites [get_sites -quiet -of_objects $pblock \
             -filter {SITE_TYPE == BUFGCE_DIV}]
-        if {[llength $clock_sites] > 0 && $primary_child eq ""} {
-            error "Application pblock $pblock_name has clock reservations but no primary child pblock"
+        if {$primary_child eq "" && [llength $clock_sites] > 0} {
+            error "Application pblock $pblock_name reserves clock sites without a primary child"
         }
+        if {$primary_child eq "" &&
+            [llength [get_sites -quiet -of_objects $pblock \
+                -filter {SITE_TYPE == SLICEL || SITE_TYPE == SLICEM}]] == 0} {
+            error "Parent-only pblock for $path has no native SLICE fabric sites"
+        }
+        set root_cells [get_cells -quiet -of_objects $pblock]
+        set primitives [get_cells -quiet -hierarchical \
+            -filter "NAME =~ ${path}/* && IS_PRIMITIVE == 1"]
+        if {[llength $root_cells] == 0 || [llength $primitives] == 0} {
+            error "Native pblock membership is incomplete for $path"
+        }
+        set memberships [dict create]
+        set parent_contains_rp false
+        set membership_inputs [list parent $root_cells]
+        if {$primary_child ne ""} {
+            lappend membership_inputs primary $primary_cells
+        }
+        foreach {role cells_in_pblock} $membership_inputs {
+            foreach member $cells_in_pblock {
+                set name [app_link_integrity_property $member NAME true]
+                if {![app_link_integrity_is_partition_object $name [list $path]]} {
+                    error "Native $role pblock for $path contains foreign cell $name"
+                }
+                if {$role eq "parent" && $name eq $path} {
+                    set parent_contains_rp true
+                }
+                if {[dict exists $memberships $name]} {
+                    error "Native primitive $name belongs to multiple RP pblocks"
+                }
+                dict set memberships $name $role
+            }
+        }
+        foreach primitive $primitives {
+            set name [app_link_integrity_property $primitive NAME true]
+            if {![dict exists $memberships $name]} {
+                if {$primary_child eq "" && $parent_contains_rp} {
+                    dict set memberships $name parent
+                } else {
+                    error "RP primitive $name has no primary/parent pblock membership"
+                }
+            }
+        }
+        set clock_sites [get_sites -quiet -of_objects $pblock \
+            -filter {SITE_TYPE == BUFGCE_DIV}]
         if {$primary_child ne ""} {
             set child_clock_sites [get_sites -quiet -of_objects $primary_child \
                 -filter {SITE_TYPE == BUFGCE_DIV}]
@@ -582,30 +640,109 @@ proc app_link_integrity_validate_region_layout {partition_paths} {
         if {[llength $place_footprint] == 0 || [llength $route_footprint] == 0} {
             error "Native DFX footprint is incomplete for $path"
         }
+        # Raw route footprints can share legal global clock tiles; use Vivado's
+        # native overlap classification instead of rejecting shared tiles.
+        set route_overlaps [get_dfx_footprint -overlap -quiet -of_objects $cell]
+        if {[llength $route_overlaps] > 0} {
+            error "Application RP $path has native illegal route-footprint overlaps: [lindex $route_overlaps 0]"
+        }
+        set layout_sets {}
+        foreach {kind objects} [list clockSites $clock_sites place $place_footprint] {
+            set membership [dict create]
+            foreach object $objects {
+                dict set membership $object 1
+            }
+            dict set layout_sets $kind $membership
+        }
         lappend regions [dict create \
             path $path pblock $pblock_name parent $parent \
-            clockSites [lsort -ascii -unique $clock_sites] \
-            place [lsort -ascii -unique $place_footprint] \
-            route [lsort -ascii -unique $route_footprint]]
+            {*}$layout_sets]
     }
 
     for {set i 0} {$i < [llength $regions]} {incr i} {
         set left [lindex $regions $i]
         for {set j [expr {$i + 1}]} {$j < [llength $regions]} {incr j} {
             set right [lindex $regions $j]
-            foreach kind {place route clockSites} {
-                set common {}
-                foreach object [dict get $left $kind] {
-                    if {$object in [dict get $right $kind]} {
-                        lappend common $object
+            foreach kind {place clockSites} {
+                set right_set [dict get $right $kind]
+                dict for {object _} [dict get $left $kind] {
+                    if {[dict exists $right_set $object]} {
+                        error "Application regions [dict get $left path] and [dict get $right path] overlap in native $kind footprint: $object"
                     }
-                }
-                if {[llength $common] > 0} {
-                    error "Application regions [dict get $left path] and [dict get $right path] overlap in native $kind footprint: [lindex $common 0]"
                 }
             }
         }
     }
+}
+
+proc app_link_integrity_validate_pr_verify_report {report_path expected_partitions} {
+    if {![file isfile $report_path] || [file size $report_path] == 0} {
+        error "Native PR verification report is missing or empty: $report_path"
+    }
+    set fd [open $report_path r]
+    set report [read $fd]
+    close $fd
+    if {[regexp -line {^[[:space:]]*(WARNING|ERROR|CRITICAL WARNING):} $report]} {
+        error "Native PR verification report contains warnings or errors: $report_path"
+    }
+    foreach {message code} [regexp -all -inline {HDPRVerify-([0-9]+)} $report] {
+        if {$code ne "42"} {
+            error "Native PR verification report contains HDPRVerify-$code: $report_path"
+        }
+    }
+    if {![regexp {PR_VERIFY: check points[^\n]* are compatible} $report] ||
+        ![regexp {HDPRVerify-42: All DCPS provided to pr_verify have locked static} $report]} {
+        error "Native PR verification did not establish locked-static compatibility: $report_path"
+    }
+
+    set evidence [dict create]
+    foreach {field pattern} {
+        partitions {Number of reconfigurable modules compared\s*=\s*([0-9]+)}
+        partitionPins {Number of partition pins compared\s*=\s*([0-9]+)}
+        staticCells {Number of static cells compared\s*=\s*([0-9]+)}
+        staticNodes {Number of static routed nodes compared\s*=\s*([0-9]+)}
+        staticPips {Number of static routed pips compared\s*=\s*([0-9]+)}
+    } {
+        set matches [regexp -all -inline $pattern $report]
+        if {[llength $matches] != 4} {
+            error "Native PR verification report has incomplete $field coverage: $report_path"
+        }
+        set reference_count [lindex $matches 1]
+        set candidate_count [lindex $matches 3]
+        if {$reference_count <= 0 || $reference_count != $candidate_count} {
+            error "Native PR verification report has inconsistent $field coverage: $report_path"
+        }
+        if {$field eq "partitions" && $reference_count != $expected_partitions} {
+            error "Native PR verification compared $reference_count RPs, expected $expected_partitions"
+        }
+        dict set evidence $field $reference_count
+    }
+    return $evidence
+}
+
+proc app_link_integrity_verify_native_pr {reference candidate report_path expected_partitions} {
+    foreach path [list $reference $candidate] {
+        if {![file isfile $path]} {
+            error "Native PR verification checkpoint is missing: $path"
+        }
+    }
+    file mkdir [file dirname $report_path]
+    file delete -force $report_path
+    set initial_errors [get_msg_config -severity ERROR -count]
+    set initial_warnings [get_msg_config -severity WARNING -count]
+    set initial_critical_warnings \
+        [get_msg_config -severity {CRITICAL WARNING} -count]
+    if {[catch {pr_verify -full_check -file $report_path \
+        -initial $reference -additional [list $candidate]} reason]} {
+        error "Native PR verification failed: $reason"
+    }
+    if {[get_msg_config -severity ERROR -count] != $initial_errors ||
+        [get_msg_config -severity WARNING -count] != $initial_warnings ||
+        [get_msg_config -severity {CRITICAL WARNING} -count] != $initial_critical_warnings} {
+        error "Native PR verification emitted a Vivado warning or error"
+    }
+    return [app_link_integrity_validate_pr_verify_report \
+        $report_path $expected_partitions]
 }
 
 proc app_link_integrity_validate_and_write {

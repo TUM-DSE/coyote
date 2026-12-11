@@ -2139,7 +2139,8 @@ macro(gen_dep_lists)
             ${CMAKE_BINARY_DIR}/checkpoints/config_${i}/shell_linked_c${i}.dcp)
         list(APPEND DEP_APP_LINK_EVIDENCE
             ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_partition_pins_c${i}.json
-            ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_integrity_c${i}.json)
+            ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_integrity_c${i}.json
+            ${CMAKE_BINARY_DIR}/reports/config_${i}/application_partition_drc.rpt)
     endforeach()
     set(DEP_DCP_APP_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/app_link_complete)
     set(DEP_DCP_DYN_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/dynamic_link_complete)
@@ -2235,6 +2236,10 @@ macro(gen_dep_lists)
                             ${CMAKE_BINARY_DIR}/bitstreams/config_${i}/vfpga_c${i}_${j}.ltx
                         )
                     endforeach()
+                    if(BUILD_APP)
+                        list(APPEND DEP_DCP_LIST_BGEN
+                            ${CMAKE_BINARY_DIR}/reports/config_${i}/native_pr_verify.rpt)
+                    endif()
                 endforeach()
             endif()
         endif()
@@ -2512,6 +2517,10 @@ macro(gen_targets)
             set(DYNAMIC_LINK_BYPRODUCTS
                 ${CMAKE_BINARY_DIR}/checkpoints/config_0/shell_linked_c0.dcp)
         endif()
+        if(VALIDATE_REGION_LAYOUT)
+            list(APPEND DYNAMIC_LINK_BYPRODUCTS
+                ${CMAKE_BINARY_DIR}/reports/config_0/application_partition_drc.rpt)
+        endif()
         add_custom_command(
             OUTPUT ${DEP_DCP_DYN_LINK_COMPLETION}
             BYPRODUCTS ${DYNAMIC_LINK_BYPRODUCTS}
@@ -2654,13 +2663,18 @@ macro(gen_targets)
             DEPENDS ${DEP_TIMING_ORACLE}
         )
         add_dependencies(timing_oracle project)
+        set(TIMING_ORACLE_BYPRODUCTS
+            ${CMAKE_BINARY_DIR}/reports/timing_oracle/summary.json
+            ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_linked.dcp
+            ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_opted.dcp
+            ${CMAKE_BINARY_DIR}/reports/timing_oracle/post_opt_qor_assessment.rpt)
+        if(VALIDATE_REGION_LAYOUT)
+            list(APPEND TIMING_ORACLE_BYPRODUCTS
+                ${CMAKE_BINARY_DIR}/reports/timing_oracle/application_partition_drc.rpt)
+        endif()
         add_custom_command(
             OUTPUT ${DEP_TIMING_ORACLE}
-            BYPRODUCTS
-                ${CMAKE_BINARY_DIR}/reports/timing_oracle/summary.json
-                ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_linked.dcp
-                ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_opted.dcp
-                ${CMAKE_BINARY_DIR}/reports/timing_oracle/post_opt_qor_assessment.rpt
+            BYPRODUCTS ${TIMING_ORACLE_BYPRODUCTS}
             ${TIMING_ORACLE_CMD}
             DEPENDS
                 ${DEP_TIMING_ORACLE_INPUTS}
@@ -2686,6 +2700,7 @@ macro(gen_targets)
                 ${DEP_DCP_LIST_DYN}
                 ${DEP_DCP_DYN_COMPLETION}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/bitgen.tcl
                 ${CMAKE_BINARY_DIR}/fix_bif.py
         )
@@ -2727,9 +2742,14 @@ macro(gen_targets)
             # Therefore, the shell is not linked and routed; instead, it loads the synthesised DCPs for the
             # static layer, the shell and the vFPGAs, as well as the floorplans and runs PnR for each configuration
             elseif(FPGA_ARCH STREQUAL "versal")
+                set(DYNAMIC_ROUTE_BYPRODUCTS ${DEP_DCP_LIST_DYN})
+                if(VALIDATE_REGION_LAYOUT)
+                    list(APPEND DYNAMIC_ROUTE_BYPRODUCTS
+                        ${CMAKE_BINARY_DIR}/reports/config_0/application_partition_drc.rpt)
+                endif()
                 add_custom_command(
                     OUTPUT ${DEP_DCP_DYN_COMPLETION}
-                    BYPRODUCTS ${DEP_DCP_LIST_DYN}
+                    BYPRODUCTS ${DYNAMIC_ROUTE_BYPRODUCTS}
                     ${DYN_CMD}
                     DEPENDS
                         ${DEP_DCP_LIST_SYNTH_SHELL}

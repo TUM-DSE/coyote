@@ -121,6 +121,7 @@ set cmake [read_source $cmake_path]
 
 foreach required {
     app_link_integrity_capture_boundary
+    {app_link_integrity_property $pblock PARENT]}
     HD.PARTPIN_LOCS
     IS_LOC_FIXED
     IS_BEL_FIXED
@@ -128,7 +129,10 @@ foreach required {
     FIXED_ROUTE
     locationsPerMillionPblockSites
     get_dfx_footprint
+    {-overlap -quiet}
     BUFGCE_DIV
+    pr_verify -full_check
+    {app_link_integrity_verify_native_pr}
     coyote.app-link-partition-pins/v1
     coyote.app-link-integrity/v1
 } {
@@ -309,6 +313,62 @@ require_true [expr {![dict get $multi_comparison accepted] && \
     ![dict get $multi_comparison boundaryIdentical]}] \
     "V80 region-1 partition-pin drift was accepted"
 
+# Check the native PR verifier receipt parser with a representative Vivado report.
+set pr_report [file join $output_root pr_verify.rpt]
+set pr_fd [open $pr_report w]
+puts $pr_fd {INFO: [Constraints 18-1020] PR Verify Summary:
+DCP1: parent.dcp
+  Number of reconfigurable modules compared = 2
+  Number of partition pins compared = 17
+  Number of static cells compared = 100
+  Number of static routed nodes compared = 200
+  Number of static routed pips compared = 300
+DCP2: candidate.dcp
+  Number of reconfigurable modules compared = 2
+  Number of partition pins compared = 17
+  Number of static cells compared = 100
+  Number of static routed nodes compared = 200
+  Number of static routed pips compared = 300
+INFO: [Constraints 18-13353] HDPRVerify-42: All DCPS provided to pr_verify have locked static.
+INFO: [Vivado 12-3253] PR_VERIFY: check points parent.dcp and candidate.dcp are compatible}
+close $pr_fd
+set pr_evidence [app_link_integrity_validate_pr_verify_report $pr_report 2]
+require_equal [dict get $pr_evidence partitions] 2 "native PR RP coverage"
+set pr_initial [file join $output_root initial-config.dcp]
+set pr_candidate [file join $output_root routed-config.dcp]
+set pr_native_report [file join $output_root pr_verify-native.rpt]
+foreach path [list $pr_initial $pr_candidate] {close [open $path w]}
+proc get_msg_config {args} {return 0}
+proc pr_verify {args} {
+    set initial_index [lsearch -exact $args -initial]
+    set additional_index [lsearch -exact $args -additional]
+    set report_index [lsearch -exact $args -file]
+    if {$initial_index < 0 || $additional_index < 0 || $report_index < 0 ||
+        "-full_check" ni $args} {
+        error "Native PR verification used an unexpected invocation"
+    }
+    set ::native_pr_arguments $args
+    file copy -force $::pr_report [lindex $args [expr {$report_index + 1}]]
+}
+set native_pr_evidence [app_link_integrity_verify_native_pr \
+    $pr_initial $pr_candidate $pr_native_report 2]
+require_equal [dict get $native_pr_evidence partitions] 2 \
+    "native full-configuration PR coverage"
+require_true [expr {[lindex $native_pr_arguments \
+    [expr {[lsearch -exact $native_pr_arguments -initial] + 1}]] eq $pr_initial && \
+    [lindex $native_pr_arguments \
+    [expr {[lsearch -exact $native_pr_arguments -additional] + 1}]] eq [list $pr_candidate]}] \
+    "native PR verifier did not use exact initial/additional checkpoints"
+if {![catch {app_link_integrity_validate_pr_verify_report $pr_report 3}]} {
+    error "Native PR verification accepted incomplete RP coverage"
+}
+set pr_fd [open $pr_report a]
+puts $pr_fd {WARNING: Native PR verification warning}
+close $pr_fd
+if {![catch {app_link_integrity_validate_pr_verify_report $pr_report 2}]} {
+    error "Native PR verification accepted a warning"
+}
+
 # Exercise the opt-in native layout gate with Vivado-like object collections.
 set ::native_layout [dict create \
     rp0 inst_shell/inst_dynamic/inst_user_wrapper_0 \
@@ -328,21 +388,45 @@ set ::native_places [dict create \
 set ::native_routes [dict create \
     inst_shell/inst_dynamic/inst_user_wrapper_0 {INT_X0Y0 NODE_X0Y0} \
     inst_shell/inst_dynamic/inst_user_wrapper_1 {INT_X1Y0 NODE_X1Y0}]
+set ::native_parent_only false
+set ::native_overlaps [dict create \
+    inst_shell/inst_dynamic/inst_user_wrapper_0 {} \
+    inst_shell/inst_dynamic/inst_user_wrapper_1 {}]
 proc get_cells {args} {
+    if {[lsearch -exact $args -of_objects] >= 0} {
+        set pblock [lindex $args end]
+        if {$pblock eq [dict get $::native_layout pb0]} {
+            if {$::native_parent_only} {return [list [dict get $::native_layout rp0]]}
+            return [list "[dict get $::native_layout rp0]/GND"]
+        }
+        if {$pblock eq [dict get $::native_layout pb1]} {return [list "[dict get $::native_layout rp1]/GND"]}
+        if {$pblock eq [dict get $::native_layout child0]} {return [list "[dict get $::native_layout rp0]/lut"]}
+        if {$pblock eq [dict get $::native_layout child1]} {return [list "[dict get $::native_layout rp1]/lut"]}
+    }
+    if {[lsearch -exact $args -filter] >= 0} {
+        set filter [lindex $args end]
+        foreach key {rp0 rp1} {
+            set rp [dict get $::native_layout $key]
+            if {[string first $rp $filter] >= 0} {return [list "$rp/GND" "$rp/lut"]}
+        }
+        return {}
+    }
     set path [lindex $args end]
     if {$path in [list [dict get $::native_layout rp0] [dict get $::native_layout rp1]]} {return [list $path]}
     return {}
 }
 proc get_pblocks {args} {
-    if {[lsearch -exact $args -of_objects] >= 0} {
-        set cell [lindex $args end]
-        if {$cell eq [dict get $::native_layout rp0]} {return [list [dict get $::native_layout pb0]]}
-        if {$cell eq [dict get $::native_layout rp1]} {return [list [dict get $::native_layout pb1]]}
+    set name [lindex $args end]
+    foreach key {pb0 pb1 child0 child1} {
+        if {$name eq [dict get $::native_layout $key]} {return [list $name]}
     }
     set filter_index [lsearch -exact $args -filter]
     if {$filter_index >= 0} {
         set parent [lindex [split [lindex $args [expr {$filter_index + 1}]]] end]
-        if {$parent eq [dict get $::native_layout pb0]} {return [list [dict get $::native_layout child0]]}
+        if {$parent eq [dict get $::native_layout pb0]} {
+            if {$::native_parent_only} {return {}}
+            return [list [dict get $::native_layout child0]]
+        }
         if {$parent eq [dict get $::native_layout pb1]} {return [list [dict get $::native_layout child1]]}
     }
     return {}
@@ -352,7 +436,7 @@ proc get_property {property object} {
     if {$property eq "PARENT"} {
         if {$object eq [dict get $::native_layout child0]} {return [dict get $::native_layout pb0]}
         if {$object eq [dict get $::native_layout child1]} {return [dict get $::native_layout pb1]}
-        return pblock_dynamic
+        return ""
     }
     return ""
 }
@@ -360,8 +444,12 @@ proc get_sites {args} {
     set object [lindex $args [expr {[lsearch -exact $args -of_objects] + 1}]]
     set sites [dict get $::native_sites $object]
     if {[lsearch -exact $args -filter] >= 0} {
+        set filter [lindex $args [expr {[lsearch -exact $args -filter] + 1}]]
         set result {}
-        foreach site $sites {if {[string match BUFGCE_DIV_* $site]} {lappend result $site}}
+        foreach site $sites {
+            if {[string first BUFGCE_DIV $filter] >= 0 && [string match BUFGCE_DIV_* $site]} {lappend result $site}
+            if {[string first SLICEL $filter] >= 0 && [string match SLICE_* $site]} {lappend result $site}
+        }
         return $result
     }
     return $sites
@@ -369,28 +457,65 @@ proc get_sites {args} {
 proc get_dfx_footprint {kind args} {
     set cell [lindex $args end]
     if {$kind eq "-place"} {return [dict get $::native_places $cell]}
+    if {$kind eq "-overlap"} {return [dict get $::native_overlaps $cell]}
     return [dict get $::native_routes $cell]
 }
 set native_partitions [list [dict get $::native_layout rp0] [dict get $::native_layout rp1]]
 app_link_integrity_validate_region_layout $native_partitions
+set original_sites $::native_sites
+set ::native_parent_only true
+dict set ::native_sites pblock_inst_user_wrapper_0 {SLICE_X0Y0}
+app_link_integrity_validate_region_layout [list [dict get $::native_layout rp0]]
+set ::native_parent_only false
+set ::native_sites $original_sites
 set original_places $::native_places
 set original_routes $::native_routes
 set original_sites $::native_sites
+set first [dict get $::native_layout rp0]
+set second [dict get $::native_layout rp1]
+set left_place {}
+set right_place {}
+set left_route {}
+set right_route {}
+for {set i 0} {$i < 4096} {incr i} {
+    lappend left_place PLACE_LEFT_$i
+    lappend right_place PLACE_RIGHT_$i
+    lappend left_route ROUTE_LEFT_$i
+    lappend right_route ROUTE_RIGHT_$i
+}
+dict set ::native_places $first $left_place
+dict set ::native_places $second $right_place
+dict set ::native_routes $first $left_route
+dict set ::native_routes $second $right_route
+app_link_integrity_validate_region_layout $native_partitions
+lset right_place end PLACE_LEFT_4095
+dict set ::native_places $second $right_place
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "native place footprint" $reason] < 0} {error "Large native placement overlap passed: $reason"}
+set ::native_places $original_places
+set ::native_routes $original_routes
 set second [dict get $::native_layout rp1]
 dict set ::native_places $second {INT_X0Y0}
 if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
     [string first "native place footprint" $reason] < 0} {error "Native placement overlap passed: $reason"}
 set ::native_places $original_places
-dict set ::native_routes $second {NODE_X0Y0}
+dict set ::native_routes $second {}
 if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
-    [string first "native route footprint" $reason] < 0} {error "Native routing overlap passed: $reason"}
+    [string first "Native DFX footprint is incomplete" $reason] < 0} {error "Missing native route footprint passed: $reason"}
 set ::native_routes $original_routes
+dict set ::native_overlaps $second {CLK_REBUF_VERT_X0}
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "native illegal route-footprint overlaps" $reason] < 0} {error "Native DFX overlap was accepted: $reason"}
+dict set ::native_overlaps $second {}
 dict set ::native_sites pblock_inst_user_wrapper_1 {SLICE_X1Y0 BUFGCE_DIV_X0Y0}
 if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
     [string first "native clockSites footprint" $reason] < 0} {error "Native clock reservation overlap passed: $reason"}
 set ::native_sites $original_sites
-set original_parent [dict get $::native_layout child1]
-# Model a broken child association; the gate must reject before any route stage.
+dict set ::native_sites pblock_inst_user_wrapper_1_primary {RAMB36_X1Y0}
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "no native SLICE fabric sites" $reason] < 0} {error "Clock-only primary pblock passed: $reason"}
+set ::native_sites $original_sites
+# Empty top-level parent is valid; a broken primary-child parent must reject.
 rename get_property native_get_property
 proc get_property {property object} {
     if {$property eq "PARENT" && $object eq [dict get $::native_layout child1]} {return wrong_parent}

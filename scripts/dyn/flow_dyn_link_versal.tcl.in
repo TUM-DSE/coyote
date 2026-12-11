@@ -4,6 +4,8 @@
 if {[catch {
     source "${CMAKE_BINARY_DIR}/base.tcl"
     if {$cfg(validate_region_layout) eq 1} {
+        set initial_error_count [get_msg_config -severity ERROR -count]
+        set initial_xdc_rejections [get_msg_config -id {Designutils 20-1307} -count]
         source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
     }
     file delete -force "$dcp_dir/dynamic_link_complete"
@@ -45,6 +47,8 @@ if {[catch {
     link_design -mode default -reconfig_partitions $partitions -part $part -top cyt_top
     if {$cfg(validate_region_layout) eq 1} {
         app_link_integrity_validate_region_layout $partitions
+        require_clean_application_link $initial_error_count $initial_xdc_rejections \
+            "$rprt_dir/config_0/application_partition_drc.rpt"
     }
     write_checkpoint -force "$dcp_dir/config_0/shell_linked_c0.dcp"
     close_project

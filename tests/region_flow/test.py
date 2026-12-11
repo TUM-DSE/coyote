@@ -7,14 +7,15 @@ import tempfile
 root = pathlib.Path(sys.argv[1]).resolve()
 
 
-def run_flow(template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0):
+def run_flow(template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0, build_app=0):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "config_0").mkdir()
         (work / "config_0/shell_routed_c0.dcp").touch()
         (work / "base.tcl").write_text(f"""
-array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_shell 1 build_app 0 validate_region_layout {validate_layout} app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
+array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_shell 1 build_app {build_app} validate_region_layout {validate_layout} shell_path {{{work}/shell}} app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
 set dcp_dir {{{work}}}
+set rprt_dir {{{work}/reports}}
 set hw_dir hardware
 set part test_part
 set bit_dir {{{work}/bitstreams}}
@@ -34,6 +35,12 @@ foreach cmd {{create_project add_files set_property link_design write_checkpoint
         (work / "app_link_integrity.tcl").write_text("""
 proc app_link_integrity_validate_region_layout {partitions} {
     puts "NATIVE_LAYOUT_VALIDATE $partitions"
+}
+proc require_clean_application_link {args} {
+    puts "CLEAN_LINK_GATE $args"
+}
+proc app_link_integrity_verify_native_pr {reference candidate report expected} {
+    puts "NATIVE_PR_VERIFY initial=$reference additional=$candidate report=$report regions=$expected"
 }
 """)
         script = (root / "scripts" / template).read_text().replace(
@@ -73,7 +80,14 @@ for regions in (1, 3):
 
 code, output = run_flow("dyn/flow_dyn_link_versal.tcl.in", 2, validate_layout=1)
 assert code == 0, output
-assert output.index("CALL link_design") < output.index("NATIVE_LAYOUT_VALIDATE") < output.index("shell_linked_c0.dcp"), output
+assert output.index("CALL link_design") < output.index("NATIVE_LAYOUT_VALIDATE") < output.index("CLEAN_LINK_GATE") < output.index("shell_linked_c0.dcp"), output
+
+code, output = run_flow("impl/bitgen.tcl.in", 2, configs=2, build_app=1)
+assert code == 0, output
+assert output.count("NATIVE_PR_VERIFY initial=") == 2 and "additional=" in output and "regions=2" in output, output
+last_verify = output.rindex("NATIVE_PR_VERIFY")
+first_partial = output.index("CALL write_device_image -force -cell")
+assert last_verify < first_partial, output
 
 for template in ("dyn/flow_dyn_link_versal.tcl.in", "dyn/flow_dyn_finalize.tcl.in"):
     for overrides in ({"configs": 2}, {"regions": 0}, {"regions": 16}, {"nested": 1}):
@@ -190,4 +204,34 @@ file(WRITE "{work}/inventory.txt" "${{DEP_DCP_LIST_SYNTH_USER}}\n${{DEP_DCP_LIST
         assert "checkpoints/shell_routed_locked.dcp" in dynamic, dynamic
         exported = (work / "export.cmake").read_text()
         assert f"set(N_CONFIG 1)" in exported and f"set(N_REGIONS {regions})" in exported, exported
-print("PASS: one/three-region shell flows, exported topology, and artifact inventories; invalid inputs reject")
+# App-only V80 bitgen declares its all-region PR report against the exact parent.
+with tempfile.TemporaryDirectory() as tmp:
+    work = pathlib.Path(tmp)
+    floorplan = work / "floorplan.xdc"
+    floorplan.touch()
+    (work / "FindVivado.cmake").write_text("set(VIVADO_FOUND TRUE)\n")
+    script = work / "app-inventory.cmake"
+    script.write_text(f"""
+set(CMAKE_MODULE_PATH "{work}")
+include("{root}/cmake/FindCoyoteHW.cmake")
+set(CYT_DIR "{root}")
+set(CMAKE_BINARY_DIR "{work}")
+set(N_CONFIG 1)
+set(N_REGIONS 2)
+set(FPGA_ARCH versal)
+set(FDEV_NAME v80)
+set(BUILD_SHELL 0)
+set(BUILD_APP 1)
+set(EN_PR 1)
+set(SHELL_PATH "{work}/shell")
+set(FPLAN_PATH "{floorplan}")
+set(IMPLEMENTATION_PHASE link)
+gen_dep_lists()
+file(WRITE "{work}/inventory.txt" "${{DEP_DCP_LIST_BGEN}}")
+""")
+    result = subprocess.run(["cmake", "-P", str(script)], cwd=work, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    inventory = set((work / "inventory.txt").read_text().split(";"))
+    assert f"{work}/reports/config_0/native_pr_verify.rpt" in inventory, inventory
+    assert {f"{work}/bitstreams/config_0/vfpga_c0_{r}.pdi" for r in range(2)} <= inventory, inventory
+print("PASS: one/three-region shell flows, app-only PR verification inventory, and exports; invalid inputs reject")
