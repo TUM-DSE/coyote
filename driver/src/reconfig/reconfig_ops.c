@@ -20,6 +20,76 @@
  */
 
 #include "reconfig_ops.h"
+#include "reconfig_app_ioctl.h"
+
+static void app_reconfig_lock(void *context) {
+    mutex_lock(&((struct reconfig_dev *)context)->rcnfg_lock);
+}
+
+static void app_reconfig_unlock(void *context) {
+    mutex_unlock(&((struct reconfig_dev *)context)->rcnfg_lock);
+}
+
+static void app_reconfig_clear_completion(void *context) {
+    struct reconfig_dev *device = context;
+    atomic_set(&device->wait_rcnfg, FLAG_CLR);
+}
+
+static void app_reconfig_decouple(void *context, uint32_t mask) {
+    struct reconfig_dev *device = context;
+    device->bd_data->shell_cnfg->reconfig_dcpl_app_set = mask;
+}
+
+static int app_reconfig_start(void *context, const unsigned long args[4]) {
+    struct reconfig_dev *device = context;
+    return reconfigure_start(device, args[0], args[1], args[2], args[3]);
+}
+
+static int app_reconfig_wait_interruptible(void *context) {
+    struct reconfig_dev *device = context;
+    return wait_event_interruptible(
+        device->waitqueue_rcnfg,
+        atomic_read(&device->wait_rcnfg) == FLAG_SET
+    );
+}
+
+static int app_reconfig_wait_uninterruptible(void *context) {
+    struct reconfig_dev *device = context;
+    /* PR cannot be cancelled safely: remain decoupled until its IRQ arrives. */
+    return wait_event(
+        device->waitqueue_rcnfg,
+        atomic_read(&device->wait_rcnfg) == FLAG_SET
+    );
+}
+
+static void app_reconfig_clear_completed(void *context) {
+    struct reconfig_dev *device = context;
+    atomic_set(&device->wait_rcnfg, FLAG_CLR);
+}
+
+static int app_reconfig_wait(void *context) {
+    return coyote_wait_for_completion(
+        context,
+        app_reconfig_wait_interruptible,
+        app_reconfig_wait_uninterruptible,
+        app_reconfig_clear_completed
+    );
+}
+
+static void app_reconfig_couple(void *context, uint32_t mask) {
+    struct reconfig_dev *device = context;
+    device->bd_data->shell_cnfg->reconfig_dcpl_app_clr = mask;
+}
+
+static const struct coyote_app_reconfig_ops app_reconfig_ops = {
+    .lock = app_reconfig_lock,
+    .unlock = app_reconfig_unlock,
+    .clear_completion = app_reconfig_clear_completion,
+    .decouple = app_reconfig_decouple,
+    .start = app_reconfig_start,
+    .wait = app_reconfig_wait,
+    .couple = app_reconfig_couple,
+};
 
 static long service_ctrl_batch_ioctl(
     struct reconfig_dev *device,
@@ -228,6 +298,7 @@ long reconfig_dev_ioctl(struct file *file, unsigned int command, unsigned long a
             ret_val = copy_from_user(&tmp, (unsigned long *) arg, 5 * sizeof(unsigned long));
             if (ret_val != 0) {
                 pr_warn("user data could not be coppied, return %d\n", ret_val);
+                ret_val = -EFAULT;
             } else {
                 if (!bus_data->en_pr) {
                     ret_val = -1;
@@ -237,28 +308,17 @@ long reconfig_dev_ioctl(struct file *file, unsigned int command, unsigned long a
 
                 dbg_info("trying to obtain reconfig lock, pid %d\n", current->pid);
                 uint64_t start_time = ktime_get_ns();
-                
-                // Lock mutex, to avoid multiple reconfigurations at the same time
-                mutex_lock(&device->rcnfg_lock);
 
-                // Decouple
-                bus_data->shell_cnfg->reconfig_dcpl_app_set = (1 << (uint32_t) tmp[4]);
-
-                // Reconfigure and wait until completion
-                ret_val = reconfigure_start(device, tmp[0], tmp[1], tmp[2], tmp[3]);
+                ret_val = coyote_reconfigure_app(
+                    device, tmp, bus_data->n_fpga_reg, MAX_N_REGIONS,
+                    &app_reconfig_ops
+                );
                 if (ret_val != 0) {
                     pr_warn("app reconfiguration not successful, return %d\n", ret_val);
-                    return -1;
+                    break;
                 }
 
-                wait_event_interruptible(device->waitqueue_rcnfg, atomic_read(&device->wait_rcnfg) == FLAG_SET);
-                atomic_set(&device->wait_rcnfg, FLAG_CLR);
-
-                // Couple and unlock mutex
                 dbg_info("app reconfiguration complete, coupling the design and unlocking mutex\n");
-                bus_data->shell_cnfg->reconfig_dcpl_app_clr = (1 << (uint32_t)tmp[3]);
-                mutex_unlock(&device->rcnfg_lock);
-
                 uint64_t stop_time = ktime_get_ns();
                 dbg_info("app reconfiguration time %llu ms\n", (stop_time - start_time) / (1000 * 1000));
             }
