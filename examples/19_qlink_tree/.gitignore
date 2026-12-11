@@ -1,0 +1,11 @@
+hw/build*/
+sim/xsim.dir/
+sim/*.log
+sim/*.jou
+sim/*.pb
+sim/*.wdb
+sim/*_out.txt
+sim/*.simout
+sw/build/
+sim/.srcs/
+sim/.Xil/

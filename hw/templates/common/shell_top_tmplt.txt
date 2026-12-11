@@ -912,6 +912,55 @@ module shell_top (
     );
 {% endif %}
 
+{% if cnfg.en_qlink_gty %}
+    // ================-----------------------------------------------------------------
+    // QLINK raw-GTY link (occupies QSFP1)
+    // ================-----------------------------------------------------------------
+    // Single GTY lane, 12.5 Gbps raw, for low-latency QEC syndrome
+    // transport (examples/17_qlink). Deliberately reuses the SAME signal names
+    // and 256-bit AXIS shape as the Aurora branch above, so the dynamic/user
+    // templates and the vFPGA need no QLINK-specific plumbing. Mutually
+    // exclusive with en_aurora_1 and en_net_1 -- enforced in FindCoyoteHW.cmake.
+    //
+    // WARNING: unlike the Aurora branch above, these two streams are NOT in the
+    // aclk domain. aurora_tx is in qlink_tx_clk and aurora_rx is in qlink_rx_clk;
+    // a fabric CDC FIFO here would be the largest term in the latency budget.
+    // The four clock/reset wires below carry the domains up to the vFPGA, which
+    // runs the protocol core on them directly. An AXI4S interface object carries no clock
+    // of its own, so nothing in the tooling will catch it if aclk logic is
+    // attached to these by mistake.
+    AXI4S #(.AXI4S_DATA_BITS(256)) aurora_rx ();
+    AXI4S #(.AXI4S_DATA_BITS(256)) aurora_tx ();
+
+    logic        aurora_channel_up;
+    logic [3:0]  aurora_lane_up;
+    logic        qlink_tx_clk, qlink_rx_clk, qlink_tx_rstn, qlink_rx_rstn;
+    logic [2:0]  qlink_loopback_sel;
+
+    qlink_gty_wrapper #(.LOOPBACK({{ cnfg.en_qlink_loopback }})) inst_qlink_gty (
+        .init_clk     (dclk),
+        .sys_reset    (sys_reset),
+        .aclk         (aclk),
+        .aresetn      (aresetn),
+        .gt_refclk_p  (gt1_refclk_p),
+        .gt_refclk_n  (gt1_refclk_n),
+        // Lane 0 only; the other three lanes of the cage are unused.
+        .gt_rxp_in    (gt1_rxp_in[0]),
+        .gt_rxn_in    (gt1_rxn_in[0]),
+        .gt_txp_out   (gt1_txp_out[0]),
+        .gt_txn_out   (gt1_txn_out[0]),
+        .tx_clk       (qlink_tx_clk),
+        .rx_clk       (qlink_rx_clk),
+        .tx_rstn      (qlink_tx_rstn),
+        .rx_rstn      (qlink_rx_rstn),
+        .m_qlink_rx   (aurora_rx),
+        .s_qlink_tx   (aurora_tx),
+        .loopback_sel (qlink_loopback_sel),
+        .channel_up   (aurora_channel_up),
+        .lane_up      (aurora_lane_up)
+    );
+{% endif %}
+
 {% if cnfg.en_card %}
     // ================-----------------------------------------------------------------
     // MEMORY STACK
@@ -1569,11 +1618,18 @@ module shell_top (
         .s_tx_sniffer(tx_sniffer),
         .m_filter_config(filter_config),
 {% endif %}
-{% if cnfg.en_aurora_1 %}
+{% if cnfg.en_aurora_1 or cnfg.en_qlink_gty %}
         .s_aurora_rx(aurora_rx),
         .m_aurora_tx(aurora_tx),
         .aurora_channel_up(aurora_channel_up),
         .aurora_lane_up(aurora_lane_up),
+{% endif %}
+{% if cnfg.en_qlink_gty %}
+        .qlink_tx_clk(qlink_tx_clk),
+        .qlink_rx_clk(qlink_rx_clk),
+        .qlink_tx_rstn(qlink_tx_rstn),
+        .qlink_rx_rstn(qlink_rx_rstn),
+        .qlink_loopback_sel(qlink_loopback_sel),
 {% endif %}
 
 {% if cnfg.en_wb %}

@@ -106,6 +106,8 @@ set cfg(en_net)                 ${EN_NET}
 set cfg(qsfp)                   ${QSFP}
 set cfg(en_aurora_1)            ${EN_AURORA_1}
 set cfg(n_aurora_axi)           ${N_AURORA_AXI}
+set cfg(en_qlink_gty)           ${EN_QLINK_GTY}
+set cfg(en_qlink_loopback)      ${EN_QLINK_LOOPBACK}
 set cfg(pmtu_host)              ${PMTU_HOST}
 set cfg(pmtu_card)              ${PMTU_CARD}
 set cfg(pmtu_rdma)              ${PMTU_RDMA}

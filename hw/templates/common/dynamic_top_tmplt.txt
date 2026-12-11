@@ -105,12 +105,25 @@ module design_dynamic_top #(
     metaIntf.m                                  m_filter_config,
 {% endif %}
 
-{% if cnfg.en_aurora_1 %}
+{% if cnfg.en_aurora_1 or cnfg.en_qlink_gty %}
     // Aurora 64B/66B (256-bit AXIS, aclk domain, status sidebands)
     AXI4S.s                                     s_aurora_rx,
     AXI4S.m                                     m_aurora_tx,
     input  wire                                 aurora_channel_up,
     input  wire[3:0]                            aurora_lane_up,
+{% endif %}
+
+{% if cnfg.en_qlink_gty %}
+    // QLINK reuses the two AXIS ports above, but NOT the aclk domain: m_aurora_tx
+    // belongs to qlink_tx_clk and s_aurora_rx to qlink_rx_clk. The GT user clocks
+    // come in here so the vFPGA can run the protocol core on them with no CDC in
+    // the syndrome path. dclk, aclk and uclk already cross this boundary, so two
+    // more clocks is a precedented crossing rather than a new kind of one.
+    input  wire                                 qlink_tx_clk,
+    input  wire                                 qlink_rx_clk,
+    input  wire                                 qlink_tx_rstn,
+    input  wire                                 qlink_rx_rstn,
+    output wire[2:0]                            qlink_loopback_sel,
 {% endif %}
 
 {% if cnfg.en_wb %}
@@ -1202,7 +1215,7 @@ module design_dynamic_top #(
         .filter_config_valid(m_filter_config.valid),
 {% endif %}
 
-{% if (cnfg.en_aurora_1) and i == 0 %}
+{% if (cnfg.en_aurora_1 or cnfg.en_qlink_gty) and i == 0 %}
         .aurora_rx_tdata(s_aurora_rx.tdata),
         .aurora_rx_tkeep(s_aurora_rx.tkeep),
         .aurora_rx_tlast(s_aurora_rx.tlast),
@@ -1215,6 +1228,14 @@ module design_dynamic_top #(
         .aurora_tx_tvalid(m_aurora_tx.tvalid),
         .aurora_channel_up(aurora_channel_up),
         .aurora_lane_up(aurora_lane_up),
+{% endif %}
+
+{% if cnfg.en_qlink_gty and i == 0 %}
+        .qlink_tx_clk(qlink_tx_clk),
+        .qlink_rx_clk(qlink_rx_clk),
+        .qlink_tx_rstn(qlink_tx_rstn),
+        .qlink_rx_rstn(qlink_rx_rstn),
+        .qlink_loopback_sel(qlink_loopback_sel),
 {% endif %}
 
 {% if cnfg.fpga_arch == 'ultrascale_plus' %}

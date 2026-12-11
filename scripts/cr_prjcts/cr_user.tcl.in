@@ -91,6 +91,10 @@ for {set i 0}  {$i < $cfg(n_config)} {incr i} {
         add_files "$hw_dir/hdl/user"
         add_files "$hw_dir/hdl/common"
         add_files "$proj_dir/hdl"
+        # QLink portable cores + tree nodes, shared by the QLink examples (17, 19)
+        if {$cfg(en_qlink_gty) eq 1} {
+            add_files "$hw_dir/hdl/qlink"
+        }
 
         # Top level
         set_property "top" design_user_wrapper_$j [current_fileset]

@@ -165,9 +165,23 @@ set(EN_NET_1 0 CACHE STRING "QSFP port 1")
 set(EN_AURORA_1 0 CACHE STRING "Enable Aurora 64B/66B on QSFP1")
 set(N_AURORA_AXI 1 CACHE STRING "Number of Aurora streams per vFPGA (always 1)")
 
-# Aurora and CMAC on QSFP1 want the same cage.
+# QLink: raw GTY on QSFP1, one lane at 12.5 Gbps, for low-latency QEC syndrome
+# transport (examples/17_qlink, examples/19_qlink_tree). Presents the same
+# 256-bit AXIS ports to vFPGA 0 as EN_AURORA_1, plus the GT user clocks.
+set(EN_QLINK_GTY 0 CACHE STRING "Enable QLink raw-GTY link on QSFP1")
+# QLink self-test image: near-end PMA loopback, no cable or peer needed.
+set(EN_QLINK_LOOPBACK 0 CACHE STRING "QLink near-end PMA loopback (self-test image)")
+
+# Aurora, QLink and CMAC on QSFP1 all want the same cage.
 if(EN_AURORA_1 AND EN_NET_1)
     message(FATAL_ERROR "EN_AURORA_1 and EN_NET_1 both enabled; both want the QSFP1 cage.")
+endif()
+if(EN_QLINK_GTY AND EN_NET_1)
+    message(FATAL_ERROR "EN_QLINK_GTY and EN_NET_1 both enabled; both want the QSFP1 cage.")
+endif()
+if(EN_QLINK_GTY AND EN_AURORA_1)
+    message(FATAL_ERROR "EN_QLINK_GTY and EN_AURORA_1 both enabled; both want the QSFP1 cage "
+                        "and the same vFPGA AXIS ports.")
 endif()
 
 ##
