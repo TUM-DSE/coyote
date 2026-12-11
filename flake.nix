@@ -13,6 +13,7 @@
         in {
           debug-routing = pkgs.callPackage ./tests/debug_routing/check.nix { };
           region-flow = pkgs.callPackage ./tests/region_flow/check.nix { };
+          app-link-integrity = pkgs.callPackage ./tests/app_link_integrity/check.nix { };
           application-reset = check "/tests/application_reset_copies/check.nix";
           application-reset-configuration = check "/tests/application_reset_copies/configuration.nix";
           shared-configuration = check "/tests/shared_configuration/check.nix";

@@ -241,6 +241,10 @@ if {$cfg(fpga_arch) eq "ultrascale_plus"} {
         lappend reconfig_partitions "inst_shell/inst_dynamic/inst_user_wrapper_$j"
     }
     link_design -mode default -reconfig_partitions $reconfig_partitions -part $part -top cyt_top
+    if {$cfg(validate_region_layout) eq 1} {
+        source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
+        app_link_integrity_validate_region_layout $reconfig_partitions
+    }
 } else {
     error "Unsupported FPGA architecture for the shell timing oracle: $cfg(fpga_arch)"
 }

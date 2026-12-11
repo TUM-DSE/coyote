@@ -68,6 +68,7 @@ set cfg(hls_clk_u)              ${HLS_CLOCK_UNCERTAINTY}
 set cfg(build_static)           ${BUILD_STATIC}
 set cfg(build_shell)            ${BUILD_SHELL}
 set cfg(build_app)              ${BUILD_APP}
+set cfg(validate_region_layout) ${VALIDATE_REGION_LAYOUT}
 set cfg(load_apps)              ${LOAD_APPS}
 set cfg(n_hchan)                ${N_HCHAN}
 set cfg(n_schan)                ${N_SCHAN}

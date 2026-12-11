@@ -7,13 +7,13 @@ import tempfile
 root = pathlib.Path(sys.argv[1]).resolve()
 
 
-def run_flow(template, regions=3, configs=1, arch="versal", nested=0):
+def run_flow(template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "config_0").mkdir()
         (work / "config_0/shell_routed_c0.dcp").touch()
         (work / "base.tcl").write_text(f"""
-array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_shell 1 build_app 0 app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
+array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_shell 1 build_app 0 validate_region_layout {validate_layout} app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
 set dcp_dir {{{work}}}
 set hw_dir hardware
 set part test_part
@@ -31,7 +31,11 @@ foreach cmd {{create_project add_files set_property link_design write_checkpoint
     proc $cmd {{args}} {{puts "CALL [lindex [info level 0] 0] $args"}}
 }}
 """)
-        (work / "app_link_integrity.tcl").touch()
+        (work / "app_link_integrity.tcl").write_text("""
+proc app_link_integrity_validate_region_layout {partitions} {
+    puts "NATIVE_LAYOUT_VALIDATE $partitions"
+}
+""")
         script = (root / "scripts" / template).read_text().replace(
             "${CMAKE_BINARY_DIR}", str(work)
         )
@@ -67,15 +71,88 @@ for regions in (1, 3):
     assert "shell_top.pdi" not in output, output
     assert "CALL write_device_image -force -no_partial_pdifile" in output, output
 
+code, output = run_flow("dyn/flow_dyn_link_versal.tcl.in", 2, validate_layout=1)
+assert code == 0, output
+assert output.index("CALL link_design") < output.index("NATIVE_LAYOUT_VALIDATE") < output.index("shell_linked_c0.dcp"), output
+
 for template in ("dyn/flow_dyn_link_versal.tcl.in", "dyn/flow_dyn_finalize.tcl.in"):
     for overrides in ({"configs": 2}, {"regions": 0}, {"regions": 16}, {"nested": 1}):
         code, output = run_flow(template, **overrides)
         assert code != 0 and "CALL " not in output, output
 code, output = run_flow("dyn/flow_dyn_finalize.tcl.in", arch="ultrascale_plus")
 assert code != 0 and "CALL " not in output, output
-code, output = run_flow("dyn/flow_app_link.tcl.in")
-assert code != 0 and "requires one configuration and one region" in output, output
-assert "CALL " not in output, output
+def run_app_link(regions, arch="versal", configs=1, validate_layout=0):
+    with tempfile.TemporaryDirectory() as tmp:
+        work = pathlib.Path(tmp)
+        (work / "config_0").mkdir()
+        (work / "shell/checkpoints").mkdir(parents=True)
+        (work / "shell/checkpoints/shell_routed_locked.dcp").touch()
+        (work / "shell/export.cmake").touch()
+        (work / "base.tcl").write_text(f"""
+array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} fdev v80 fplan_path floorplan.xdc validate_region_layout {validate_layout} shell_path {{{work}/shell}} app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
+set dcp_dir {{{work}}}
+set rprt_dir {{{work}/reports}}
+set part test_part
+set clr_error red
+proc color {{c message}} {{return $message}}
+proc version {{args}} {{return 2025.1}}
+proc get_msg_config {{args}} {{return 0}}
+proc get_files {{args}} {{return $args}}
+proc get_filesets {{args}} {{return $args}}
+proc add_dynamic_impl_constraints {{}} {{puts "CALL add_dynamic_impl_constraints"}}
+foreach cmd {{create_project add_file add_files set_property link_design write_checkpoint close_project open_checkpoint}} {{
+    proc $cmd {{args}} {{puts "CALL [lindex [info level 0] 0] $args"}}
+}}
+""")
+        (work / "app_link_integrity.tcl").write_text("""
+proc app_link_integrity_sha256_file {path} { return [string repeat a 64] }
+proc app_link_integrity_capture_boundary {partitions path} {
+    puts "CAPTURE_BOUNDARY $path $partitions"
+    return boundary
+}
+proc app_link_integrity_capture_protected_static {partitions placement routing} {
+    puts "CAPTURE_STATIC $partitions"
+    return static
+}
+proc app_link_integrity_validate_and_write {manifest summary metadata before after static_before static_after} {
+    puts "VALIDATE $manifest $summary"
+}
+proc app_link_integrity_validate_region_layout {partitions} {
+    puts "NATIVE_LAYOUT_VALIDATE $partitions"
+}
+proc require_clean_application_link {args} { puts "CALL require_clean_application_link $args" }
+""")
+        script = (root / "scripts/dyn/flow_app_link.tcl.in").read_text().replace(
+            "${CMAKE_BINARY_DIR}", str(work)
+        )
+        (work / "flow.tcl").write_text(script)
+        result = subprocess.run(["tclsh", str(work / "flow.tcl")], text=True, capture_output=True)
+        return result.returncode, result.stdout + result.stderr
+
+code, output = run_app_link(2, validate_layout=1)
+assert code == 0, output
+for region in range(2):
+    cell = f"inst_shell/inst_dynamic/inst_user_wrapper_{region}"
+    assert f"user_synthed_c0_{region}.dcp" in output, output
+    assert f"CALL set_property SCOPED_TO_CELLS {cell} " in output, output
+    assert output.count(cell) >= 5, output
+assert output.count("\nVALIDATE ") == 1, output
+assert "NATIVE_LAYOUT_VALIDATE inst_shell/inst_dynamic/inst_user_wrapper_0 inst_shell/inst_dynamic/inst_user_wrapper_1" in output, output
+assert "CALL link_design -mode default -reconfig_partitions {inst_shell/inst_dynamic/inst_user_wrapper_0 inst_shell/inst_dynamic/inst_user_wrapper_1}" in output, output
+
+code, output = run_app_link(15)
+assert code == 0, output
+link = next(line for line in output.splitlines() if line.startswith("CALL link_design"))
+assert all(f"inst_shell/inst_dynamic/inst_user_wrapper_{region}" in link for region in range(15)), output
+assert "user_synthed_c0_14.dcp" in output and "app_link_integrity_c0.json" in output, output
+code, output = run_app_link(1, arch="ultrascale_plus")
+assert code == 0, output
+assert "inst_shell/inst_dynamic/inst_user_wrapper_0" in output, output
+
+for regions, arch, configs in ((0, "versal", 1), (16, "versal", 1), (2, "ultrascale_plus", 1), (1, "versal", 2)):
+    code, output = run_app_link(regions, arch, configs)
+    assert code != 0 and "CALL " not in output, output
+print("PASS: immutable app link accepts two V80 regions and rejects invalid topology before Vivado calls")
 
 # Exercise CMake's actual public artifact inventory macro, not a copied loop.
 for regions in (1, 3):

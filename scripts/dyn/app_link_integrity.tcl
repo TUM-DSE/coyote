@@ -528,6 +528,86 @@ proc app_link_integrity_write_summary {
     close $fd
 }
 
+proc app_link_integrity_validate_region_layout {partition_paths} {
+    if {[llength $partition_paths] == 0} {
+        error "Native region-layout validation has no application partitions"
+    }
+
+    set regions {}
+    foreach path $partition_paths {
+        set cells [get_cells -quiet $path]
+        if {[llength $cells] != 1} {
+            error "Expected exactly one application partition $path, found [llength $cells]"
+        }
+        set cell [lindex $cells 0]
+        set pblocks [get_pblocks -quiet -of_objects $cell]
+        if {[llength $pblocks] != 1} {
+            error "Expected exactly one primary parent pblock for $path, found [llength $pblocks]"
+        }
+        set pblock [lindex $pblocks 0]
+        set pblock_name [app_link_integrity_property $pblock NAME true]
+        set sites [get_sites -quiet -of_objects $pblock]
+        if {[llength $sites] == 0} {
+            error "Application pblock $pblock_name has no native sites after link"
+        }
+        set parent [app_link_integrity_property $pblock PARENT true]
+        set children [get_pblocks -quiet -filter "PARENT == $pblock_name"]
+        if {[llength $children] > 1} {
+            error "Application pblock $pblock_name has multiple primary child pblocks"
+        }
+        set primary_child ""
+        if {[llength $children] == 1} {
+            set primary_child [lindex $children 0]
+            if {[app_link_integrity_property $primary_child PARENT true] ne $pblock_name} {
+                error "Primary pblock parent association changed for $path"
+            }
+            if {[llength [get_sites -quiet -of_objects $primary_child]] == 0} {
+                error "Primary pblock [app_link_integrity_property $primary_child NAME true] has no native sites"
+            }
+        }
+        set clock_sites [get_sites -quiet -of_objects $pblock \
+            -filter {SITE_TYPE == BUFGCE_DIV}]
+        if {[llength $clock_sites] > 0 && $primary_child eq ""} {
+            error "Application pblock $pblock_name has clock reservations but no primary child pblock"
+        }
+        if {$primary_child ne ""} {
+            set child_clock_sites [get_sites -quiet -of_objects $primary_child \
+                -filter {SITE_TYPE == BUFGCE_DIV}]
+            if {[llength [lsort -ascii -unique $child_clock_sites]] > 0} {
+                error "Primary pblock for $path overlaps its parent clock reservation"
+            }
+        }
+        set place_footprint [get_dfx_footprint -place -of_objects $cell]
+        set route_footprint [get_dfx_footprint -route -of_objects $cell]
+        if {[llength $place_footprint] == 0 || [llength $route_footprint] == 0} {
+            error "Native DFX footprint is incomplete for $path"
+        }
+        lappend regions [dict create \
+            path $path pblock $pblock_name parent $parent \
+            clockSites [lsort -ascii -unique $clock_sites] \
+            place [lsort -ascii -unique $place_footprint] \
+            route [lsort -ascii -unique $route_footprint]]
+    }
+
+    for {set i 0} {$i < [llength $regions]} {incr i} {
+        set left [lindex $regions $i]
+        for {set j [expr {$i + 1}]} {$j < [llength $regions]} {incr j} {
+            set right [lindex $regions $j]
+            foreach kind {place route clockSites} {
+                set common {}
+                foreach object [dict get $left $kind] {
+                    if {$object in [dict get $right $kind]} {
+                        lappend common $object
+                    }
+                }
+                if {[llength $common] > 0} {
+                    error "Application regions [dict get $left path] and [dict get $right path] overlap in native $kind footprint: [lindex $common 0]"
+                }
+            }
+        }
+    }
+}
+
 proc app_link_integrity_validate_and_write {
     partition_manifest_path summary_path metadata before_boundary after_boundary
     before_static after_static

@@ -3,6 +3,9 @@
 ######################################################################################
 if {[catch {
     source "${CMAKE_BINARY_DIR}/base.tcl"
+    if {$cfg(validate_region_layout) eq 1} {
+        source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
+    }
     file delete -force "$dcp_dir/dynamic_link_complete"
     if {$cfg(n_config) != 1 || $cfg(n_reg) < 1 || $cfg(n_reg) > 15} {
         error "Immutable packaged Versal dynamic flow requires one configuration and 1..15 regions"
@@ -40,6 +43,9 @@ if {[catch {
         lappend partitions $cell
     }
     link_design -mode default -reconfig_partitions $partitions -part $part -top cyt_top
+    if {$cfg(validate_region_layout) eq 1} {
+        app_link_integrity_validate_region_layout $partitions
+    }
     write_checkpoint -force "$dcp_dir/config_0/shell_linked_c0.dcp"
     close_project
 

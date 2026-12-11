@@ -343,6 +343,12 @@ set(EN_TIMING_CHECK 0 CACHE STRING "Require routed implementation timing closure
 # explicit so a package can reopen one predecessor DCP without falling back to
 # synthesis or a later implementation phase.
 set(IMMUTABLE_IMPLEMENTATION_STAGES OFF CACHE BOOL "Expose immutable implementation stage targets instead of legacy aggregate implementation targets")
+set(VALIDATE_REGION_LAYOUT OFF CACHE BOOL "Validate native expanded V80 application-region layout after immutable link")
+if(VALIDATE_REGION_LAYOUT)
+    set(VALIDATE_REGION_LAYOUT 1)
+else()
+    set(VALIDATE_REGION_LAYOUT 0)
+endif()
 set(IMPLEMENTATION_PHASE "" CACHE STRING "Immutable implementation phase: opt, place, route, or validate")
 set(IMPLEMENTATION_INPUT_DCP "" CACHE FILEPATH "Immutable implementation predecessor DCP")
 set(IMPLEMENTATION_OUTPUT_DCP "" CACHE FILEPATH "Immutable implementation output DCP")
@@ -2513,6 +2519,7 @@ macro(gen_targets)
             DEPENDS
                 ${DYNAMIC_LINK_INPUTS}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/flow_dyn_link.tcl
         )
       endif()
@@ -2658,6 +2665,7 @@ macro(gen_targets)
             DEPENDS
                 ${DEP_TIMING_ORACLE_INPUTS}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/timing_oracle.tcl
         )
     endif()
@@ -2729,6 +2737,7 @@ macro(gen_targets)
                         ${DEP_STATIC_CHECKPOINT_INPUTS}
                         ${DEP_IMPLEMENTATION_INPUTS}
                         ${CMAKE_BINARY_DIR}/base.tcl
+                        ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                         ${CMAKE_BINARY_DIR}/flow_dyn.tcl
                 )
             else()

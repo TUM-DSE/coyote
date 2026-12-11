@@ -127,6 +127,8 @@ foreach required {
     IS_ROUTE_FIXED
     FIXED_ROUTE
     locationsPerMillionPblockSites
+    get_dfx_footprint
+    BUFGCE_DIV
     coyote.app-link-partition-pins/v1
     coyote.app-link-integrity/v1
 } {
@@ -135,6 +137,7 @@ foreach required {
 require_order $flow [list \
     {set before_boundary [app_link_integrity_capture_boundary} \
     {link_design -mode default} \
+    {app_link_integrity_validate_region_layout $reconfig_partitions} \
     {set after_boundary [app_link_integrity_capture_boundary} \
     {app_link_integrity_validate_and_write} \
     {write_checkpoint -force}] \
@@ -150,6 +153,7 @@ foreach required {
     {reports/config_${i}/app_link_integrity_c${i}.json}
     {BYPRODUCTS ${DEP_DCP_LIST_APP_LINK} ${DEP_APP_LINK_EVIDENCE}}
     {${CMAKE_BINARY_DIR}/app_link_integrity.tcl}
+    {VALIDATE_REGION_LAYOUT}
 } {
     require_text $cmake $required "CMake application-link artifact contract"
 }
@@ -275,5 +279,127 @@ foreach fixture_path [list $u280_fixture_path $v80_fixture_path] {
         "$name route fingerprint did not change"
 }
 
+# A complete V80 configuration must fingerprint each RP, not just region 0.
+set v80_regions [dict get $fixture boundaryRegions]
+set second_region [lindex $v80_regions 0]
+dict set second_region path inst_shell/inst_dynamic/inst_user_wrapper_1
+dict set second_region pblock pblock_inst_user_wrapper_1
+lappend v80_regions $second_region
+set multi_before [app_link_integrity_boundary_snapshot_from_regions \
+    $v80_regions [file join $output_root v80-multi-before.txt]]
+set multi_after [app_link_integrity_boundary_snapshot_from_regions \
+    [reverse_boundary_fixture $v80_regions] [file join $output_root v80-multi-after.txt]]
+require_equal [llength [dict get $multi_before regions]] 2 \
+    "V80 full-configuration RP inventory"
+require_true [dict get [app_link_integrity_compare \
+    $multi_before $multi_after $before_static $after_static] accepted] \
+    "V80 multi-region identical configuration was rejected"
+set second_region [lindex $v80_regions 1]
+set second_pins [dict get $second_region pins]
+set second_pin [lindex $second_pins 0]
+dict set second_pin locations [list INT_X999Y999/DRIFT]
+lset second_pins 0 $second_pin
+dict set second_region pins $second_pins
+lset v80_regions 1 $second_region
+set multi_drift [app_link_integrity_boundary_snapshot_from_regions \
+    $v80_regions [file join $output_root v80-multi-drift.txt]]
+set multi_comparison [app_link_integrity_compare \
+    $multi_before $multi_drift $before_static $after_static]
+require_true [expr {![dict get $multi_comparison accepted] && \
+    ![dict get $multi_comparison boundaryIdentical]}] \
+    "V80 region-1 partition-pin drift was accepted"
+
+# Exercise the opt-in native layout gate with Vivado-like object collections.
+set ::native_layout [dict create \
+    rp0 inst_shell/inst_dynamic/inst_user_wrapper_0 \
+    rp1 inst_shell/inst_dynamic/inst_user_wrapper_1 \
+    pb0 pblock_inst_user_wrapper_0 \
+    pb1 pblock_inst_user_wrapper_1 \
+    child0 pblock_inst_user_wrapper_0_primary \
+    child1 pblock_inst_user_wrapper_1_primary]
+set ::native_sites [dict create \
+    pblock_inst_user_wrapper_0 {SLICE_X0Y0 BUFGCE_DIV_X0Y0} \
+    pblock_inst_user_wrapper_1 {SLICE_X1Y0 BUFGCE_DIV_X1Y0} \
+    pblock_inst_user_wrapper_0_primary {SLICE_X0Y0} \
+    pblock_inst_user_wrapper_1_primary {SLICE_X1Y0}]
+set ::native_places [dict create \
+    inst_shell/inst_dynamic/inst_user_wrapper_0 {INT_X0Y0 CLE_X0Y0} \
+    inst_shell/inst_dynamic/inst_user_wrapper_1 {INT_X1Y0 CLE_X1Y0}]
+set ::native_routes [dict create \
+    inst_shell/inst_dynamic/inst_user_wrapper_0 {INT_X0Y0 NODE_X0Y0} \
+    inst_shell/inst_dynamic/inst_user_wrapper_1 {INT_X1Y0 NODE_X1Y0}]
+proc get_cells {args} {
+    set path [lindex $args end]
+    if {$path in [list [dict get $::native_layout rp0] [dict get $::native_layout rp1]]} {return [list $path]}
+    return {}
+}
+proc get_pblocks {args} {
+    if {[lsearch -exact $args -of_objects] >= 0} {
+        set cell [lindex $args end]
+        if {$cell eq [dict get $::native_layout rp0]} {return [list [dict get $::native_layout pb0]]}
+        if {$cell eq [dict get $::native_layout rp1]} {return [list [dict get $::native_layout pb1]]}
+    }
+    set filter_index [lsearch -exact $args -filter]
+    if {$filter_index >= 0} {
+        set parent [lindex [split [lindex $args [expr {$filter_index + 1}]]] end]
+        if {$parent eq [dict get $::native_layout pb0]} {return [list [dict get $::native_layout child0]]}
+        if {$parent eq [dict get $::native_layout pb1]} {return [list [dict get $::native_layout child1]]}
+    }
+    return {}
+}
+proc get_property {property object} {
+    if {$property eq "NAME"} {return $object}
+    if {$property eq "PARENT"} {
+        if {$object eq [dict get $::native_layout child0]} {return [dict get $::native_layout pb0]}
+        if {$object eq [dict get $::native_layout child1]} {return [dict get $::native_layout pb1]}
+        return pblock_dynamic
+    }
+    return ""
+}
+proc get_sites {args} {
+    set object [lindex $args [expr {[lsearch -exact $args -of_objects] + 1}]]
+    set sites [dict get $::native_sites $object]
+    if {[lsearch -exact $args -filter] >= 0} {
+        set result {}
+        foreach site $sites {if {[string match BUFGCE_DIV_* $site]} {lappend result $site}}
+        return $result
+    }
+    return $sites
+}
+proc get_dfx_footprint {kind args} {
+    set cell [lindex $args end]
+    if {$kind eq "-place"} {return [dict get $::native_places $cell]}
+    return [dict get $::native_routes $cell]
+}
+set native_partitions [list [dict get $::native_layout rp0] [dict get $::native_layout rp1]]
+app_link_integrity_validate_region_layout $native_partitions
+set original_places $::native_places
+set original_routes $::native_routes
+set original_sites $::native_sites
+set second [dict get $::native_layout rp1]
+dict set ::native_places $second {INT_X0Y0}
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "native place footprint" $reason] < 0} {error "Native placement overlap passed: $reason"}
+set ::native_places $original_places
+dict set ::native_routes $second {NODE_X0Y0}
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "native route footprint" $reason] < 0} {error "Native routing overlap passed: $reason"}
+set ::native_routes $original_routes
+dict set ::native_sites pblock_inst_user_wrapper_1 {SLICE_X1Y0 BUFGCE_DIV_X0Y0}
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "native clockSites footprint" $reason] < 0} {error "Native clock reservation overlap passed: $reason"}
+set ::native_sites $original_sites
+set original_parent [dict get $::native_layout child1]
+# Model a broken child association; the gate must reject before any route stage.
+rename get_property native_get_property
+proc get_property {property object} {
+    if {$property eq "PARENT" && $object eq [dict get $::native_layout child1]} {return wrong_parent}
+    return [native_get_property $property $object]
+}
+if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+    [string first "parent association" $reason] < 0} {error "Native primary-parent mismatch passed: $reason"}
+rename get_property {}
+rename native_get_property get_property
+
 file delete -force $output_root
-puts "APP_LINK_INTEGRITY_TEMPLATE_PASS boards=u280,v80"
+puts "APP_LINK_INTEGRITY_TEMPLATE_PASS boards=u280,v80 multi_region=2 native_layout=pass/reject"

@@ -8,8 +8,11 @@ if {[catch {
     set initial_xdc_rejections [get_msg_config -id {Designutils 20-1307} -count]
     source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
     file delete -force "$dcp_dir/app_link_complete"
-    if {$cfg(n_config) != 1 || $cfg(n_reg) != 1} {
-        error "Immutable packaged application flow currently requires one configuration and one region"
+    if {$cfg(n_config) != 1 || $cfg(n_reg) < 1 || $cfg(n_reg) > 15} {
+        error "Immutable packaged application flow requires one configuration and 1..15 regions"
+    }
+    if {$cfg(fpga_arch) ne "versal" && $cfg(n_reg) != 1} {
+        error "Immutable packaged non-Versal application flow requires one region"
     }
 
     set shell_checkpoint "$cfg(shell_path)/checkpoints/shell_routed_locked.dcp"
@@ -61,6 +64,12 @@ if {[catch {
 
         link_design -mode default -reconfig_partitions $reconfig_partitions \
             -part $part -top cyt_top
+        if {$cfg(validate_region_layout) eq 1} {
+            if {$cfg(fpga_arch) ne "versal"} {
+                error "Native region-layout validation is only supported on Versal"
+            }
+            app_link_integrity_validate_region_layout $reconfig_partitions
+        }
         require_clean_application_link $initial_error_count $initial_xdc_rejections \
             "$rprt_dir/config_$i/application_partition_drc.rpt"
         set after_boundary [app_link_integrity_capture_boundary \
