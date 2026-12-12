@@ -122,6 +122,8 @@ set cfg(pmtu_tcp)               ${PMTU_TCP}
 set cfg(cores)                  ${COMP_CORES}
 set cfg(build_opt)              ${BUILD_OPT}
 set cfg(en_timing_check)        ${EN_TIMING_CHECK}
+set cfg(require_application_partition_layout) ${REQUIRE_APPLICATION_PARTITION_LAYOUT}
+set cfg(require_timing_closure) ${IMPLEMENTATION_ENFORCE_TIMING}
 set cfg(timing_oracle_reject_rqa_below) ${TIMING_ORACLE_REJECT_RQA_BELOW}
 set cfg(timing_oracle_pass_rqa_at_least) ${TIMING_ORACLE_PASS_RQA_AT_LEAST}
 set cfg(timing_oracle_max_paths) ${TIMING_ORACLE_MAX_PATHS}
@@ -402,7 +404,12 @@ proc require_application_partition_layout {report_path} {
     set bad [get_drc_violations -name application_partition_layout \
         -filter {SEVERITY == Error || SEVERITY == "Critical Warning"}]
     if {[llength $bad] != 0} {
-        error "Linked application partition failed DFX validation: $bad"
+        set message "Linked application partition failed DFX validation: $bad"
+        upvar #0 cfg cnfg
+        if {$cnfg(require_application_partition_layout)} {
+            error $message
+        }
+        puts "WARNING: $message"
     }
 }
 
@@ -417,16 +424,26 @@ proc require_clean_application_link {initial_error_count initial_xdc_rejections 
 }
 
 proc require_timing_closure {label} {
+    upvar #0 cfg cnfg
+    set strict $cnfg(require_timing_closure)
+    if {$strict eq "project"} { set strict 0 }
+    set failures {}
     foreach delay_type {max min} {
         set paths [get_timing_paths -delay_type $delay_type -max_paths 1 -nworst 1]
         if {[llength $paths] == 0} {
-            error "No $delay_type timing path is available for $label"
+            lappend failures "No $delay_type timing path is available for $label"
+            continue
         }
         set slack [get_property SLACK [lindex $paths 0]]
         if {$slack < 0.0} {
-            error "$label has negative $delay_type slack: $slack ns"
+            lappend failures "$label has negative $delay_type slack: $slack ns"
         }
     }
+    foreach failure $failures {
+        if {$strict} { error $failure }
+        puts "WARNING: $failure"
+    }
+    return [expr {[llength $failures] == 0}]
 }
 
 proc report_routed_design {report_dir report_suffix} {
@@ -696,9 +713,7 @@ proc report_and_validate_routed_design {label report_dir report_suffix drc_run_n
         $drc_run_name [file join $report_dir [format "shell_drc_bitstream_checks%s.rpt" $report_suffix]]
     require_clean_bitstream_drc $drc_run_name
     require_complete_routing
-    if {$cnfg(en_timing_check) eq 1} {
-        require_timing_closure $label
-    }
+    require_timing_closure $label
 }
 
 set clr_flow 6

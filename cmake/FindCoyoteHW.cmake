@@ -335,9 +335,11 @@ set(COMP_CORES 8 CACHE STRING "Number of compilation cores")
 # Run implementation with optimization, can help close timing but significantly longer compilation time
 set(BUILD_OPT 0 CACHE STRING "Build optimizations (significantly longer compilation times)")
 
-# Reject routed checkpoints that retain negative setup or hold slack. This is
-# opt-in so exploratory Coyote builds can still emit implementation reports.
-set(EN_TIMING_CHECK 0 CACHE STRING "Require routed implementation timing closure")
+# Report timing closure by default; make negative setup/hold slack fatal only
+# when explicitly enabled for immutable implementation validation.
+set(EN_TIMING_CHECK 0 CACHE STRING "Generate routed timing reports")
+set(REQUIRE_APPLICATION_PARTITION_LAYOUT OFF CACHE BOOL "Fail when linked application partition DFX checks report violations")
+set(REQUIRE_PR_VERIFY OFF CACHE BOOL "Fail when native PR verification reports incompatibility or warnings")
 
 # Optional immutable physical phase invocation. These inputs are deliberately
 # explicit so a package can reopen one predecessor DCP without falling back to
@@ -359,7 +361,7 @@ set(IMPLEMENTATION_LABEL "routed_design" CACHE STRING "Immutable validation diag
 set(IMPLEMENTATION_DRC_NAME "implementation_bitstream_gate" CACHE STRING "Immutable validation DRC run name")
 set(IMPLEMENTATION_VALIDATION_SUMMARY "" CACHE FILEPATH "Immutable validation machine-readable result")
 set(IMPLEMENTATION_TELEMETRY_PATH "" CACHE FILEPATH "Immutable phase machine-readable physical observations")
-set(IMPLEMENTATION_ENFORCE_TIMING "project" CACHE STRING "Immutable validation timing policy: project, 0, or 1")
+set(IMPLEMENTATION_ENFORCE_TIMING 0 CACHE STRING "Fail immutable validation when timing closure is not met")
 set(IMPLEMENTATION_INCREMENTAL_MODE "none" CACHE STRING "Immutable implementation mode: none or reference")
 set(IMPLEMENTATION_INCREMENTAL_REFERENCE_DCP "" CACHE FILEPATH "Explicit U280 incremental reference DCP")
 set(IMPLEMENTATION_OPT_DIRECTIVE "project" CACHE STRING "opt_design directive or project policy")

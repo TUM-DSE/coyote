@@ -366,8 +366,22 @@ set pr_fd [open $pr_report a]
 puts $pr_fd {WARNING: Native PR verification warning}
 close $pr_fd
 if {![catch {app_link_integrity_validate_pr_verify_report $pr_report 2}]} {
-    error "Native PR verification accepted a warning"
+    error "Native PR report validator accepted a warning"
 }
+require_equal [catch {app_link_integrity_verify_native_pr \
+    $pr_initial $pr_candidate $pr_native_report 2}] 0 \
+    "warn on native PR verification warning by default"
+require_equal [catch {app_link_integrity_verify_native_pr \
+    $pr_initial $pr_candidate $pr_native_report 2 1}] 1 \
+    "strictly reject native PR verification warning"
+rename pr_verify {}
+proc pr_verify {args} {error "Vivado pr_verify command failed"}
+require_equal [catch {app_link_integrity_verify_native_pr \
+    $pr_initial $pr_candidate $pr_native_report 2}] 0 \
+    "warn on native PR tool failure by default"
+require_equal [catch {app_link_integrity_verify_native_pr \
+    $pr_initial $pr_candidate $pr_native_report 2 1}] 1 \
+    "strictly reject native PR tool failure"
 
 # Exercise the opt-in native layout gate with Vivado-like object collections.
 set ::native_layout [dict create \

@@ -496,7 +496,13 @@ require_text [read_source $pnr_path] {file delete -force "$dcp_dir/shell_route_c
 foreach path [list $app_path $ultrascale_path $versal_path] {
     require_text [read_source $path] {file delete -force "$dcp_dir/dynamic_route_complete"} $path
 }
-require_text [read_source $bitgen_path] {file delete -force "$bit_dir/complete"} $bitgen_path
+set bitgen [read_source $bitgen_path]
+require_text $bitgen {file delete -force "$bit_dir/complete"} $bitgen_path
+require_text $bitgen {${REQUIRE_PR_VERIFY}} $bitgen_path
+if {[string first {catch \{write_bitstream} $bitgen] >= 0} {
+    puts stderr "$bitgen_path swallows write_bitstream failures"
+    exit 1
+}
 
 set cmake_fd [open $cmake_path r]
 set cmake [read $cmake_fd]

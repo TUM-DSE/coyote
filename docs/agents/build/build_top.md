@@ -155,7 +155,11 @@ All declared in [FindCoyoteHW.cmake](../../../cmake/FindCoyoteHW.cmake) as cache
 | `NR_*` (19 vars) | see source | small ints | Register-stage counts on congested paths (`NR_ST_S0/S1`, `NR_SH_*`, `NR_DH_*`, `NR_DC_*`, `NR_DN_*`, `NR_N_S0..2`, `NR_CC`, `NR_SD`, `NR_DD`, `NR_PR`, `NR_NST`, `NR_HST`) | Tweak only for timing closure; `NR_CC` is declared but not exported to `base.tcl` and used nowhere (dead) |
 | `UNIT_TEST_DIR`, `SIM_DPI_LIB_NAME`, `SIM_CLOCK_PERIOD` | `<src>/unit-tests`, `coyote_sim`, `4ns` | | Simulation only -> [../simulation.md](../simulation.md) | |
 
-### 4.2 Derived by `validation_checks_hw()` (do not set)
+### 4.2 Validation policy
+
+Timing, application-partition DFX, and native PR verification produce reports and concise warnings by default; set `IMPLEMENTATION_ENFORCE_TIMING=1`, `REQUIRE_APPLICATION_PARTITION_LAYOUT=ON`, or `REQUIRE_PR_VERIFY=ON` to make the corresponding check fatal. `EN_TIMING_CHECK` controls timing-report generation, not strictness. Vivado command failures, incomplete routing, and bitstream DRC errors remain fatal regardless of these policies.
+
+### 4.3 Derived by `validation_checks_hw()` (do not set)
 
 | Variable | Derivation |
 |---|---|

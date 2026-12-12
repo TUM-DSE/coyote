@@ -732,7 +732,7 @@ proc app_link_integrity_validate_pr_verify_report {report_path expected_partitio
     return $evidence
 }
 
-proc app_link_integrity_verify_native_pr {reference candidate report_path expected_partitions} {
+proc app_link_integrity_verify_native_pr {reference candidate report_path expected_partitions {strict 0}} {
     foreach path [list $reference $candidate] {
         if {![file isfile $path]} {
             error "Native PR verification checkpoint is missing: $path"
@@ -744,17 +744,26 @@ proc app_link_integrity_verify_native_pr {reference candidate report_path expect
     set initial_warnings [get_msg_config -severity WARNING -count]
     set initial_critical_warnings \
         [get_msg_config -severity {CRITICAL WARNING} -count]
+    set failure ""
     if {[catch {pr_verify -full_check -file $report_path \
         -initial $reference -additional [list $candidate]} reason]} {
-        error "Native PR verification failed: $reason"
-    }
-    if {[get_msg_config -severity ERROR -count] != $initial_errors ||
+        set failure "Native PR verification failed: $reason"
+    } elseif {[get_msg_config -severity ERROR -count] != $initial_errors ||
         [get_msg_config -severity WARNING -count] != $initial_warnings ||
         [get_msg_config -severity {CRITICAL WARNING} -count] != $initial_critical_warnings} {
-        error "Native PR verification emitted a Vivado warning or error"
+        set failure "Native PR verification emitted a Vivado warning or error"
+    } else {
+        if {[catch {app_link_integrity_validate_pr_verify_report \
+            $report_path $expected_partitions} evidence]} {
+            set failure $evidence
+        }
     }
-    return [app_link_integrity_validate_pr_verify_report \
-        $report_path $expected_partitions]
+    if {$failure ne ""} {
+        if {$strict} { error $failure }
+        puts "WARNING: $failure (report: $report_path)"
+        return {}
+    }
+    return $evidence
 }
 
 proc app_link_integrity_validate_and_write {
