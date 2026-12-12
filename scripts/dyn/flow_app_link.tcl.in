@@ -92,8 +92,8 @@ if {[catch {
             $before_boundary $after_boundary $before_static $after_static \
             ${REQUIRE_PR_VERIFY}
 
-        # No linked checkpoint is published until both the RP physical ABI and
-        # every locked static placement/route object are proven unchanged.
+        # Retain physical-ABI and protected-static comparisons with the linked
+        # checkpoint; explicit strict mode rejects incompatible findings.
         write_checkpoint -force \
             "$dcp_dir/config_$i/shell_linked_c$i.dcp"
         file delete -force $scratch_dir
