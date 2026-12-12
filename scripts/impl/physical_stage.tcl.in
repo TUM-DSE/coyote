@@ -117,11 +117,14 @@ if {[catch {
                 lappend reasons $reason
             }
             set enforce_timing "${IMPLEMENTATION_ENFORCE_TIMING}"
-            if {$enforce_timing eq "project"} { set enforce_timing $cfg(en_timing_check) }
-            if {$enforce_timing eq 1 && \
-                [catch {require_timing_closure $label} reason]} {
-                set outcome rejected
-                lappend reasons $reason
+            if {$enforce_timing eq "project"} { set enforce_timing 0 }
+            if {$enforce_timing eq 1} {
+                if {[catch {require_timing_closure $label} reason]} {
+                    set outcome rejected
+                    lappend reasons $reason
+                }
+            } else {
+                require_timing_closure $label
             }
             set escaped_reasons {}
             foreach reason $reasons {

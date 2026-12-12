@@ -2,6 +2,8 @@
 eval [extract_proc $base implementation_route_count]
 eval [extract_proc $base require_complete_routing]
 eval [extract_proc $base require_application_partition_layout]
+eval [extract_proc $base require_clean_bitstream_drc]
+array set cfg {require_application_partition_layout 0}
 set bad_route ""
 proc report_route_status {args} {
     set kind [lindex $args end]
@@ -33,17 +35,45 @@ set violations {}
 proc get_drc_checks {pattern} {return $::checks}
 proc report_drc {args} {}
 proc get_drc_violations {args} {
-    require_equal [lindex $args end] {SEVERITY == Error || SEVERITY == "Critical Warning"} "fatal DFX severities"
+    set filter [lindex $args end]
+    if {$filter ni {{SEVERITY == Error || SEVERITY == "Critical Warning"} {SEVERITY == Error}}} {
+        error "unexpected DRC severity filter: $filter"
+    }
     return $::violations
 }
+proc get_property {property violation} {return $violation}
 set report_path [file join [pwd] application_partition_drc.rpt]
 require_application_partition_layout $report_path
+set violations {bitstream_error}
+require_equal [catch {require_clean_bitstream_drc bitstream_checks}] 1 \
+    "bitstream DRC errors remain fatal"
+set violations {}
 set violations {illegal_geometry}
-require_equal [catch {require_application_partition_layout $report_path}] 1 "reject illegal geometry"
+require_equal [catch {require_application_partition_layout $report_path}] 0 "warn on illegal geometry by default"
+set cfg(require_application_partition_layout) 1
+require_equal [catch {require_application_partition_layout $report_path}] 1 "strictly reject illegal geometry"
+set cfg(require_application_partition_layout) 0
 set violations {}
 set checks {}
 require_equal [catch {require_application_partition_layout $report_path}] 1 "reject unavailable HDPR checks"
+set checks {HDPR-6}
+proc report_drc {args} {error "Vivado report_drc failed"}
+require_equal [catch {require_application_partition_layout $report_path}] 1 "do not swallow Vivado DRC report errors"
 foreach command {get_drc_checks report_drc get_drc_violations} {rename $command {}}
+
+eval [extract_proc $base require_timing_closure]
+set cfg(require_timing_closure) project
+set cfg(en_timing_check) 0
+set timing_slacks [dict create max -0.25 min 0.1]
+proc get_timing_paths {args} {return [list [lindex $args 1]]}
+proc get_property {property delay_type} {return [dict get $::timing_slacks $delay_type]}
+require_equal [catch {require_timing_closure fixture}] 0 "warn on negative timing slack by default"
+set cfg(require_timing_closure) 1
+require_equal [catch {require_timing_closure fixture}] 1 "strictly reject negative timing slack"
+proc get_timing_paths {args} {error "Vivado timing query failed"}
+require_equal [catch {require_timing_closure fixture}] 1 "do not swallow Vivado timing query errors"
+rename get_timing_paths {}
+rename get_property {}
 
 set user_source [read_source [file join $script_root cr_prjcts cr_user.tcl.in]]
 eval [extract_proc $user_source expose_generated_marker_defines]

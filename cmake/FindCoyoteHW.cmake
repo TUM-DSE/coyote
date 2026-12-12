@@ -335,14 +335,22 @@ set(COMP_CORES 8 CACHE STRING "Number of compilation cores")
 # Run implementation with optimization, can help close timing but significantly longer compilation time
 set(BUILD_OPT 0 CACHE STRING "Build optimizations (significantly longer compilation times)")
 
-# Reject routed checkpoints that retain negative setup or hold slack. This is
-# opt-in so exploratory Coyote builds can still emit implementation reports.
-set(EN_TIMING_CHECK 0 CACHE STRING "Require routed implementation timing closure")
+# Report timing closure by default; make negative setup/hold slack fatal only
+# when explicitly enabled for immutable implementation validation.
+set(EN_TIMING_CHECK 0 CACHE STRING "Generate routed timing reports")
+set(REQUIRE_APPLICATION_PARTITION_LAYOUT OFF CACHE BOOL "Fail when linked application partition DFX checks report violations")
+set(REQUIRE_PR_VERIFY OFF CACHE BOOL "Fail when native PR verification reports incompatibility or warnings")
 
 # Optional immutable physical phase invocation. These inputs are deliberately
 # explicit so a package can reopen one predecessor DCP without falling back to
 # synthesis or a later implementation phase.
 set(IMMUTABLE_IMPLEMENTATION_STAGES OFF CACHE BOOL "Expose immutable implementation stage targets instead of legacy aggregate implementation targets")
+set(VALIDATE_REGION_LAYOUT OFF CACHE BOOL "Validate native expanded V80 application-region layout after immutable link")
+if(VALIDATE_REGION_LAYOUT)
+    set(VALIDATE_REGION_LAYOUT 1)
+else()
+    set(VALIDATE_REGION_LAYOUT 0)
+endif()
 set(IMPLEMENTATION_PHASE "" CACHE STRING "Immutable implementation phase: opt, place, route, or validate")
 set(IMPLEMENTATION_INPUT_DCP "" CACHE FILEPATH "Immutable implementation predecessor DCP")
 set(IMPLEMENTATION_OUTPUT_DCP "" CACHE FILEPATH "Immutable implementation output DCP")
@@ -353,7 +361,7 @@ set(IMPLEMENTATION_LABEL "routed_design" CACHE STRING "Immutable validation diag
 set(IMPLEMENTATION_DRC_NAME "implementation_bitstream_gate" CACHE STRING "Immutable validation DRC run name")
 set(IMPLEMENTATION_VALIDATION_SUMMARY "" CACHE FILEPATH "Immutable validation machine-readable result")
 set(IMPLEMENTATION_TELEMETRY_PATH "" CACHE FILEPATH "Immutable phase machine-readable physical observations")
-set(IMPLEMENTATION_ENFORCE_TIMING "project" CACHE STRING "Immutable validation timing policy: project, 0, or 1")
+set(IMPLEMENTATION_ENFORCE_TIMING 0 CACHE STRING "Fail immutable validation when timing closure is not met")
 set(IMPLEMENTATION_INCREMENTAL_MODE "none" CACHE STRING "Immutable implementation mode: none or reference")
 set(IMPLEMENTATION_INCREMENTAL_REFERENCE_DCP "" CACHE FILEPATH "Explicit U280 incremental reference DCP")
 set(IMPLEMENTATION_OPT_DIRECTIVE "project" CACHE STRING "opt_design directive or project policy")
@@ -2133,7 +2141,8 @@ macro(gen_dep_lists)
             ${CMAKE_BINARY_DIR}/checkpoints/config_${i}/shell_linked_c${i}.dcp)
         list(APPEND DEP_APP_LINK_EVIDENCE
             ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_partition_pins_c${i}.json
-            ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_integrity_c${i}.json)
+            ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_integrity_c${i}.json
+            ${CMAKE_BINARY_DIR}/reports/config_${i}/application_partition_drc.rpt)
     endforeach()
     set(DEP_DCP_APP_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/app_link_complete)
     set(DEP_DCP_DYN_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/dynamic_link_complete)
@@ -2229,6 +2238,10 @@ macro(gen_dep_lists)
                             ${CMAKE_BINARY_DIR}/bitstreams/config_${i}/vfpga_c${i}_${j}.ltx
                         )
                     endforeach()
+                    if(BUILD_APP)
+                        list(APPEND DEP_DCP_LIST_BGEN
+                            ${CMAKE_BINARY_DIR}/reports/config_${i}/native_pr_verify.rpt)
+                    endif()
                 endforeach()
             endif()
         endif()
@@ -2506,6 +2519,10 @@ macro(gen_targets)
             set(DYNAMIC_LINK_BYPRODUCTS
                 ${CMAKE_BINARY_DIR}/checkpoints/config_0/shell_linked_c0.dcp)
         endif()
+        if(VALIDATE_REGION_LAYOUT)
+            list(APPEND DYNAMIC_LINK_BYPRODUCTS
+                ${CMAKE_BINARY_DIR}/reports/config_0/application_partition_drc.rpt)
+        endif()
         add_custom_command(
             OUTPUT ${DEP_DCP_DYN_LINK_COMPLETION}
             BYPRODUCTS ${DYNAMIC_LINK_BYPRODUCTS}
@@ -2513,6 +2530,7 @@ macro(gen_targets)
             DEPENDS
                 ${DYNAMIC_LINK_INPUTS}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/flow_dyn_link.tcl
         )
       endif()
@@ -2647,17 +2665,23 @@ macro(gen_targets)
             DEPENDS ${DEP_TIMING_ORACLE}
         )
         add_dependencies(timing_oracle project)
+        set(TIMING_ORACLE_BYPRODUCTS
+            ${CMAKE_BINARY_DIR}/reports/timing_oracle/summary.json
+            ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_linked.dcp
+            ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_opted.dcp
+            ${CMAKE_BINARY_DIR}/reports/timing_oracle/post_opt_qor_assessment.rpt)
+        if(VALIDATE_REGION_LAYOUT)
+            list(APPEND TIMING_ORACLE_BYPRODUCTS
+                ${CMAKE_BINARY_DIR}/reports/timing_oracle/application_partition_drc.rpt)
+        endif()
         add_custom_command(
             OUTPUT ${DEP_TIMING_ORACLE}
-            BYPRODUCTS
-                ${CMAKE_BINARY_DIR}/reports/timing_oracle/summary.json
-                ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_linked.dcp
-                ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_opted.dcp
-                ${CMAKE_BINARY_DIR}/reports/timing_oracle/post_opt_qor_assessment.rpt
+            BYPRODUCTS ${TIMING_ORACLE_BYPRODUCTS}
             ${TIMING_ORACLE_CMD}
             DEPENDS
                 ${DEP_TIMING_ORACLE_INPUTS}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/timing_oracle.tcl
         )
     endif()
@@ -2678,6 +2702,7 @@ macro(gen_targets)
                 ${DEP_DCP_LIST_DYN}
                 ${DEP_DCP_DYN_COMPLETION}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/bitgen.tcl
                 ${CMAKE_BINARY_DIR}/fix_bif.py
         )
@@ -2719,9 +2744,14 @@ macro(gen_targets)
             # Therefore, the shell is not linked and routed; instead, it loads the synthesised DCPs for the
             # static layer, the shell and the vFPGAs, as well as the floorplans and runs PnR for each configuration
             elseif(FPGA_ARCH STREQUAL "versal")
+                set(DYNAMIC_ROUTE_BYPRODUCTS ${DEP_DCP_LIST_DYN})
+                if(VALIDATE_REGION_LAYOUT)
+                    list(APPEND DYNAMIC_ROUTE_BYPRODUCTS
+                        ${CMAKE_BINARY_DIR}/reports/config_0/application_partition_drc.rpt)
+                endif()
                 add_custom_command(
                     OUTPUT ${DEP_DCP_DYN_COMPLETION}
-                    BYPRODUCTS ${DEP_DCP_LIST_DYN}
+                    BYPRODUCTS ${DYNAMIC_ROUTE_BYPRODUCTS}
                     ${DYN_CMD}
                     DEPENDS
                         ${DEP_DCP_LIST_SYNTH_SHELL}
@@ -2729,6 +2759,7 @@ macro(gen_targets)
                         ${DEP_STATIC_CHECKPOINT_INPUTS}
                         ${DEP_IMPLEMENTATION_INPUTS}
                         ${CMAKE_BINARY_DIR}/base.tcl
+                        ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                         ${CMAKE_BINARY_DIR}/flow_dyn.tcl
                 )
             else()

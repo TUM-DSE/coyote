@@ -34,6 +34,9 @@ if {[catch {
 
 # Config
 source "${CMAKE_BINARY_DIR}/base.tcl"
+if {$cfg(build_app) eq 1 && $cfg(fpga_arch) eq "versal" && $cfg(en_pr) eq 1} {
+    source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
+}
 file delete -force "$bit_dir/complete"
 
 ########################################################################################################
@@ -176,7 +179,15 @@ if {$cfg(en_pr) eq 0} {
     }
     
     close_project
-} else {    
+} else {
+    if {$cfg(build_app) eq 1 && $cfg(fpga_arch) eq "versal"} {
+        set initial_configuration "$cfg(shell_path)/checkpoints/config_0/shell_routed_c0.dcp"
+        for {set i 0} {$i < $cfg(n_config)} {incr i} {
+            app_link_integrity_verify_native_pr $initial_configuration \
+                "$dcp_dir/config_$i/shell_routed_c$i.dcp" \
+                "$rprt_dir/config_$i/native_pr_verify.rpt" $cfg(n_reg) ${REQUIRE_PR_VERIFY}
+        }
+    }
     for {set i 0}  {$i < $cfg(n_config)} {incr i} {
         open_checkpoint "$dcp_dir/config_$i/shell_routed_c$i.dcp"
         file mkdir "$bit_dir/config_$i"

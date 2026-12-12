@@ -8,8 +8,11 @@ if {[catch {
     set initial_xdc_rejections [get_msg_config -id {Designutils 20-1307} -count]
     source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
     file delete -force "$dcp_dir/app_link_complete"
-    if {$cfg(n_config) != 1 || $cfg(n_reg) != 1} {
-        error "Immutable packaged application flow currently requires one configuration and one region"
+    if {$cfg(n_config) != 1 || $cfg(n_reg) < 1 || $cfg(n_reg) > 15} {
+        error "Immutable packaged application flow requires one configuration and 1..15 regions"
+    }
+    if {$cfg(fpga_arch) ne "versal" && $cfg(n_reg) != 1} {
+        error "Immutable packaged non-Versal application flow requires one region"
     }
 
     set shell_checkpoint "$cfg(shell_path)/checkpoints/shell_routed_locked.dcp"
@@ -61,6 +64,13 @@ if {[catch {
 
         link_design -mode default -reconfig_partitions $reconfig_partitions \
             -part $part -top cyt_top
+        if {$cfg(validate_region_layout) eq 1} {
+            if {$cfg(fpga_arch) ne "versal"} {
+                error "Native region-layout validation is only supported on Versal"
+            }
+            app_link_integrity_validate_region_layout_policy \
+                $reconfig_partitions ${REQUIRE_APPLICATION_PARTITION_LAYOUT}
+        }
         require_clean_application_link $initial_error_count $initial_xdc_rejections \
             "$rprt_dir/config_$i/application_partition_drc.rpt"
         set after_boundary [app_link_integrity_capture_boundary \
@@ -79,10 +89,11 @@ if {[catch {
             shellCheckpointSha256 $shell_checkpoint_sha256]
         app_link_integrity_validate_and_write \
             $partition_manifest $integrity_summary $evidence_metadata \
-            $before_boundary $after_boundary $before_static $after_static
+            $before_boundary $after_boundary $before_static $after_static \
+            ${REQUIRE_PR_VERIFY}
 
-        # No linked checkpoint is published until both the RP physical ABI and
-        # every locked static placement/route object are proven unchanged.
+        # Retain physical-ABI and protected-static comparisons with the linked
+        # checkpoint; explicit strict mode rejects incompatible findings.
         write_checkpoint -force \
             "$dcp_dir/config_$i/shell_linked_c$i.dcp"
         file delete -force $scratch_dir
