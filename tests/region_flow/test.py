@@ -7,7 +7,10 @@ import tempfile
 root = pathlib.Path(sys.argv[1]).resolve()
 
 
-def run_flow(template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0, build_app=0):
+def run_flow(
+    template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0,
+    build_app=0, require_layout=0, require_pr_verify=0,
+):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "config_0").mkdir()
@@ -36,15 +39,20 @@ foreach cmd {{create_project add_files set_property link_design write_checkpoint
 proc app_link_integrity_validate_region_layout {partitions} {
     puts "NATIVE_LAYOUT_VALIDATE $partitions"
 }
+proc app_link_integrity_validate_region_layout_policy {partitions {strict 0}} {
+    puts "NATIVE_LAYOUT_VALIDATE $partitions strict=$strict"
+}
 proc require_clean_application_link {args} {
     puts "CLEAN_LINK_GATE $args"
 }
-proc app_link_integrity_verify_native_pr {reference candidate report expected} {
+proc app_link_integrity_verify_native_pr {reference candidate report expected {strict 0}} {
     puts "NATIVE_PR_VERIFY initial=$reference additional=$candidate report=$report regions=$expected"
 }
 """)
         script = (root / "scripts" / template).read_text().replace(
             "${CMAKE_BINARY_DIR}", str(work)
+        ).replace("${REQUIRE_APPLICATION_PARTITION_LAYOUT}", str(require_layout)).replace(
+            "${REQUIRE_PR_VERIFY}", str(require_pr_verify)
         )
         (work / "flow.tcl").write_text(script)
         result = subprocess.run(["tclsh", str(work / "flow.tcl")], text=True, capture_output=True)
@@ -95,7 +103,10 @@ for template in ("dyn/flow_dyn_link_versal.tcl.in", "dyn/flow_dyn_finalize.tcl.i
         assert code != 0 and "CALL " not in output, output
 code, output = run_flow("dyn/flow_dyn_finalize.tcl.in", arch="ultrascale_plus")
 assert code != 0 and "CALL " not in output, output
-def run_app_link(regions, arch="versal", configs=1, validate_layout=0):
+def run_app_link(
+    regions, arch="versal", configs=1, validate_layout=0,
+    require_layout=0, require_pr_verify=0,
+):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "config_0").mkdir()
@@ -128,16 +139,21 @@ proc app_link_integrity_capture_protected_static {partitions placement routing} 
     puts "CAPTURE_STATIC $partitions"
     return static
 }
-proc app_link_integrity_validate_and_write {manifest summary metadata before after static_before static_after} {
+proc app_link_integrity_validate_and_write {manifest summary metadata before after static_before static_after {strict 0}} {
     puts "VALIDATE $manifest $summary"
 }
 proc app_link_integrity_validate_region_layout {partitions} {
     puts "NATIVE_LAYOUT_VALIDATE $partitions"
 }
+proc app_link_integrity_validate_region_layout_policy {partitions {strict 0}} {
+    puts "NATIVE_LAYOUT_VALIDATE $partitions strict=$strict"
+}
 proc require_clean_application_link {args} { puts "CALL require_clean_application_link $args" }
 """)
         script = (root / "scripts/dyn/flow_app_link.tcl.in").read_text().replace(
             "${CMAKE_BINARY_DIR}", str(work)
+        ).replace("${REQUIRE_APPLICATION_PARTITION_LAYOUT}", str(require_layout)).replace(
+            "${REQUIRE_PR_VERIFY}", str(require_pr_verify)
         )
         (work / "flow.tcl").write_text(script)
         result = subprocess.run(["tclsh", str(work / "flow.tcl")], text=True, capture_output=True)
