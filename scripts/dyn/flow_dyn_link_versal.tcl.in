@@ -46,7 +46,8 @@ if {[catch {
     }
     link_design -mode default -reconfig_partitions $partitions -part $part -top cyt_top
     if {$cfg(validate_region_layout) eq 1} {
-        app_link_integrity_validate_region_layout $partitions
+        app_link_integrity_validate_region_layout_policy \
+            $partitions ${REQUIRE_APPLICATION_PARTITION_LAYOUT}
         require_clean_application_link $initial_error_count $initial_xdc_rejections \
             "$rprt_dir/config_0/application_partition_drc.rpt"
     }

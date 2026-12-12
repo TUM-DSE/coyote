@@ -687,6 +687,20 @@ proc app_link_integrity_validate_region_layout {partition_paths} {
     }
 }
 
+proc app_link_integrity_validate_region_layout_policy {partition_paths {strict 0}} {
+    if {[catch {app_link_integrity_validate_region_layout $partition_paths} reason]} {
+        # Only downgrade findings emitted by the layout checker itself. Missing
+        # link objects, unreadable Vivado properties, and API/tool failures stay fatal.
+        if {![regexp {^(Expected exactly one application pblock|Application pblock .* (?:has no native sites|reserves clock sites)|Application pblock .* multiple primary child pblocks|Primary pblock|Parent-only pblock|Native primary pblock|Native pblock membership|Native parent pblock|Native .* pblock .* contains foreign cell|Native primitive .* belongs to multiple RP pblocks|Native primitive|RP primitive|Primary pblock for|Application RP .* native illegal route-footprint overlaps|Native DFX footprint is incomplete|Application regions .* overlap in native)} $reason]} {
+            error $reason
+        }
+        if {$strict} { error $reason }
+        puts "WARNING: $reason"
+        return 0
+    }
+    return 1
+}
+
 proc app_link_integrity_validate_pr_verify_report {report_path expected_partitions} {
     if {![file isfile $report_path] || [file size $report_path] == 0} {
         error "Native PR verification report is missing or empty: $report_path"
@@ -768,7 +782,7 @@ proc app_link_integrity_verify_native_pr {reference candidate report_path expect
 
 proc app_link_integrity_validate_and_write {
     partition_manifest_path summary_path metadata before_boundary after_boundary
-    before_static after_static
+    before_static after_static {strict 0}
 } {
     set comparison [app_link_integrity_compare \
         $before_boundary $after_boundary $before_static $after_static]
@@ -778,7 +792,9 @@ proc app_link_integrity_validate_and_write {
         $summary_path [file tail $partition_manifest_path] $metadata \
         $before_boundary $after_boundary $before_static $after_static $comparison
     if {![dict get $comparison accepted]} {
-        error "Application link integrity check failed: [join [dict get $comparison reasons] {; }]"
+        set message "Application link integrity check failed: [join [dict get $comparison reasons] {; }]"
+        if {$strict} { error $message }
+        puts "WARNING: $message (report: $summary_path)"
     }
     return $comparison
 }

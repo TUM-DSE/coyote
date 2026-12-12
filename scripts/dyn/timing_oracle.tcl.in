@@ -247,7 +247,8 @@ if {$cfg(fpga_arch) eq "ultrascale_plus"} {
     link_design -mode default -reconfig_partitions $reconfig_partitions -part $part -top cyt_top
     if {$cfg(validate_region_layout) eq 1} {
         source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
-        app_link_integrity_validate_region_layout $reconfig_partitions
+        app_link_integrity_validate_region_layout_policy \
+            $reconfig_partitions ${REQUIRE_APPLICATION_PARTITION_LAYOUT}
         require_clean_application_link $initial_error_count $initial_xdc_rejections \
             "$rprt_dir/timing_oracle/application_partition_drc.rpt"
     }

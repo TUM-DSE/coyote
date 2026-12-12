@@ -141,7 +141,7 @@ foreach required {
 require_order $flow [list \
     {set before_boundary [app_link_integrity_capture_boundary} \
     {link_design -mode default} \
-    {app_link_integrity_validate_region_layout $reconfig_partitions} \
+    {app_link_integrity_validate_region_layout_policy} \
     {set after_boundary [app_link_integrity_capture_boundary} \
     {app_link_integrity_validate_and_write} \
     {write_checkpoint -force}] \
@@ -233,16 +233,21 @@ foreach fixture_path [list $u280_fixture_path $v80_fixture_path] {
         [file join $case_dir drift-boundary.txt]]
     set rejected_partition_json [file join $case_dir rejected-partition.json]
     set rejected_summary_json [file join $case_dir rejected-boundary.json]
-    if {![catch {
-        app_link_integrity_validate_and_write \
-            $rejected_partition_json $rejected_summary_json $metadata \
-            $before_boundary $drift_boundary $before_static $after_static
-    } reason] || [string first "partition-pin" $reason] < 0} {
-        error "$name boundary drift did not fail closed: $reason"
-    }
+    set boundary_result [app_link_integrity_validate_and_write \
+        $rejected_partition_json $rejected_summary_json $metadata \
+        $before_boundary $drift_boundary $before_static $after_static]
+    require_true [expr {![dict get $boundary_result accepted]}] \
+        "$name boundary drift was accepted"
     require_json $rejected_summary_json \
         {.outcome == "rejected" and .partitionPins.identical == false and (.reasons | any(contains("partition-pin")))} \
         "$name boundary-drift rejection JSON"
+    if {![catch {
+        app_link_integrity_validate_and_write \
+            $rejected_partition_json $rejected_summary_json $metadata \
+            $before_boundary $drift_boundary $before_static $after_static 1
+    } reason] || [string first "partition-pin" $reason] < 0} {
+        error "$name strict boundary drift did not fail: $reason"
+    }
 
     set placed_regions [mutate_unplaced_location [dict get $fixture boundaryRegions]]
     if {[llength $placed_regions] > 0} {
@@ -252,7 +257,7 @@ foreach fixture_path [list $u280_fixture_path $v80_fixture_path] {
             app_link_integrity_validate_and_write \
                 [file join $case_dir rejected-placed-partition.json] \
                 [file join $case_dir rejected-placed.json] $metadata \
-                $before_boundary $placed_boundary $before_static $after_static
+                $before_boundary $placed_boundary $before_static $after_static 1
         } reason] || [string first "partition-pin" $reason] < 0} {
             error "$name newly placed partition pin did not fail closed: $reason"
         }
@@ -269,6 +274,21 @@ foreach fixture_path [list $u280_fixture_path $v80_fixture_path] {
         "$name protected-static placement drift was accepted"
     require_true [expr {![dict get $placement_comparison placementIdentical]}] \
         "$name placement fingerprint did not change"
+    set static_summary [file join $case_dir drift-static.json]
+    set static_result [app_link_integrity_validate_and_write \
+        [file join $case_dir drift-static-partition.json] $static_summary \
+        $metadata $before_boundary $after_boundary $before_static $drift_placement]
+    require_true [expr {![dict get $static_result accepted]}] \
+        "$name protected-static drift was accepted by default"
+    require_json $static_summary \
+        {.outcome == "rejected" and (.reasons | any(contains("protected-static placement")))} \
+        "$name protected-static warning evidence"
+    if {![catch {app_link_integrity_validate_and_write \
+        [file join $case_dir drift-static-partition.json] $static_summary \
+        $metadata $before_boundary $after_boundary $before_static $drift_placement 1} reason] ||
+        [string first "protected-static placement" $reason] < 0} {
+        error "$name strict protected-static drift did not fail: $reason"
+    }
 
     set drift_routing [app_link_integrity_static_snapshot_from_records \
         [dict get $fixture placementRecords] \
@@ -338,7 +358,8 @@ set pr_initial [file join $output_root initial-config.dcp]
 set pr_candidate [file join $output_root routed-config.dcp]
 set pr_native_report [file join $output_root pr_verify-native.rpt]
 foreach path [list $pr_initial $pr_candidate] {close [open $path w]}
-proc get_msg_config {args} {return 0}
+set ::native_pr_error_count 0
+proc get_msg_config {args} {return $::native_pr_error_count}
 proc pr_verify {args} {
     set initial_index [lsearch -exact $args -initial]
     set additional_index [lsearch -exact $args -additional]
@@ -375,13 +396,17 @@ require_equal [catch {app_link_integrity_verify_native_pr \
     $pr_initial $pr_candidate $pr_native_report 2 1}] 1 \
     "strictly reject native PR verification warning"
 rename pr_verify {}
-proc pr_verify {args} {error "Vivado pr_verify command failed"}
+proc pr_verify {args} {
+    set ::native_pr_error_count 1
+    error "Vivado pr_verify command failed"
+}
 require_equal [catch {app_link_integrity_verify_native_pr \
     $pr_initial $pr_candidate $pr_native_report 2}] 0 \
     "warn on native PR tool failure by default"
 require_equal [catch {app_link_integrity_verify_native_pr \
     $pr_initial $pr_candidate $pr_native_report 2 1}] 1 \
     "strictly reject native PR tool failure"
+set ::native_pr_error_count 0
 
 # Exercise the opt-in native layout gate with Vivado-like object collections.
 set ::native_layout [dict create \
@@ -483,12 +508,23 @@ proc get_dfx_footprint {kind args} {
 }
 set native_partitions [list [dict get $::native_layout rp0] [dict get $::native_layout rp1]]
 app_link_integrity_validate_region_layout $native_partitions
+rename get_cells native_get_cells
+proc get_cells {args} {error "Vivado get_cells query failed"}
+if {![catch {app_link_integrity_validate_region_layout_policy \
+    $native_partitions} reason] || [string first "Vivado get_cells query failed" $reason] < 0} {
+    error "Native layout query failure was downgraded: $reason"
+}
+rename get_cells {}
+rename native_get_cells get_cells
 set ::native_internal_primitive true
 app_link_integrity_validate_region_layout $native_partitions
 set ::native_orphan_primitive true
-if {![catch {app_link_integrity_validate_region_layout $native_partitions} reason] ||
+require_equal [app_link_integrity_validate_region_layout_policy \
+    $native_partitions] 0 "warn on native layout finding by default"
+if {![catch {app_link_integrity_validate_region_layout_policy \
+    $native_partitions 1} reason] ||
     [string first "no primary/parent pblock membership" $reason] < 0} {
-    error "Unassigned primitive hierarchy passed native membership validation: $reason"
+    error "Strict native membership validation did not reject finding: $reason"
 }
 set ::native_internal_primitive false
 set ::native_orphan_primitive false

@@ -68,7 +68,8 @@ if {[catch {
             if {$cfg(fpga_arch) ne "versal"} {
                 error "Native region-layout validation is only supported on Versal"
             }
-            app_link_integrity_validate_region_layout $reconfig_partitions
+            app_link_integrity_validate_region_layout_policy \
+                $reconfig_partitions ${REQUIRE_APPLICATION_PARTITION_LAYOUT}
         }
         require_clean_application_link $initial_error_count $initial_xdc_rejections \
             "$rprt_dir/config_$i/application_partition_drc.rpt"
@@ -88,7 +89,8 @@ if {[catch {
             shellCheckpointSha256 $shell_checkpoint_sha256]
         app_link_integrity_validate_and_write \
             $partition_manifest $integrity_summary $evidence_metadata \
-            $before_boundary $after_boundary $before_static $after_static
+            $before_boundary $after_boundary $before_static $after_static \
+            ${REQUIRE_PR_VERIFY}
 
         # No linked checkpoint is published until both the RP physical ABI and
         # every locked static placement/route object are proven unchanged.

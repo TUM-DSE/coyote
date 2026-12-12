@@ -157,7 +157,7 @@ All declared in [FindCoyoteHW.cmake](../../../cmake/FindCoyoteHW.cmake) as cache
 
 ### 4.2 Validation policy
 
-Timing, application-partition DFX, and native PR verification produce reports and concise warnings by default; set `IMPLEMENTATION_ENFORCE_TIMING=1`, `REQUIRE_APPLICATION_PARTITION_LAYOUT=ON`, or `REQUIRE_PR_VERIFY=ON` to make the corresponding check fatal. `EN_TIMING_CHECK` controls timing-report generation, not strictness. Vivado command failures, incomplete routing, and bitstream DRC errors remain fatal regardless of these policies.
+Timing, application-partition DFX/native layout, protected-static compatibility, and native PR verification produce evidence and concise warnings by default; set `IMPLEMENTATION_ENFORCE_TIMING=1`, `REQUIRE_APPLICATION_PARTITION_LAYOUT=ON`, or `REQUIRE_PR_VERIFY=ON` to make the corresponding findings fatal. `EN_TIMING_CHECK` controls timing reporting, not strictness. Malformed flow inputs, checkpoint/link failures, Vivado query/report failures, incomplete routing, and bitstream DRC errors remain fatal regardless of these policies.
 
 ### 4.3 Derived by `validation_checks_hw()` (do not set)
 
