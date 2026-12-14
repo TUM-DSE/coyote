@@ -45,7 +45,12 @@ Match the floorplan to the static checkpoint you're building against:
                 v80_vfpga_slr_floorplan_phase2   v80_vfpga_mesh_floorplan
 ```
 
-For new V80 work, Strategy B + parametric mesh is the recommended target. It gives:
+For multi-slot V80 work, Strategy B + parametric mesh is the recommended target.
+The static XDC in `fplan/` remains the default. Select the separate SLR0-only
+shell pblock explicitly with `-DV80_STATIC_FLOORPLAN_STRATEGY=slr0-only` in a
+V80 CMake build; the option is supported in both the Versal application link
+and the `BUILD_STATIC=1` shell-pblock flow. Rebuild and validate the integrated
+static/shell/application design before using the freed area. It gives:
 
 - **Choice of granularity** — 9 large vFPGAs, 18 medium, or 32 small, picked
   per build (or a fully custom recipe)
@@ -170,10 +175,13 @@ parking lot without rebuilding the lot itself.
    - 2 substantial slots total        - 4 substantial slots total
 ```
 
-The Phase 2 path requires running `BUILD_STATIC=1, BUILD_SHELL=0` to regenerate
-`hw/checkpoints/static_routed_locked_v80_gen5.dcp` against the updated
-`hw/constraints/v80/fplan/v80_static_floorplan.xdc`. That is a multi-hour
-Vivado static rebuild and is left to the user.
+The SLR0-only strategy must be included in the shell/application build so its
+pblock is present in the linked design; a pre-existing shipped checkpoint does
+not acquire this floorplan automatically. Multi-slot shell packages that
+regenerate the V80 static synthesis checkpoint should do so from the same Coyote
+source revision and strategy configuration. Native placement and DFX DRC are
+required before a full route; the recipe is not a validated timing or capacity
+guarantee.
 
 ## Usage
 

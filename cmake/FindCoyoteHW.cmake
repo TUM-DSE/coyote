@@ -225,6 +225,12 @@ set(N_CONFIG 1 CACHE STRING "Number of PR configurations (for each vFPGA)")
 # Floorplan for PR; for more details on floorplans, Example 9: Partial Reconfiguration 
 set(FPLAN_PATH 0 CACHE STRING "Path to vFPGA floorplan; only applicable if EN_PR=1")
 
+# Optional V80 static-shell envelope for designs that reserve SLR1/SLR2 for
+# application partitions. The default retains the historical floorplan.
+set(V80_STATIC_FLOORPLAN_STRATEGY "default" CACHE STRING
+    "V80 static shell floorplan strategy (default or slr0-only)")
+set_property(CACHE V80_STATIC_FLOORPLAN_STRATEGY PROPERTY STRINGS default slr0-only)
+
 # Number of clock cycles after which the loaded app is considered valid (due to the ICAP done signal being lost if crossing SLR regions on the U55C)
 set(EOS_TIME 1000000 CACHE STRING "End of startup time.")
 
@@ -2043,11 +2049,22 @@ macro(gen_dep_lists)
     if(BUILD_SHELL AND EN_PR AND FPGA_ARCH STREQUAL "versal" AND FPLAN_PATH STREQUAL "0")
         message(FATAL_ERROR "Versal application-level PR shell builds require FPLAN_PATH")
     endif()
+    if(NOT V80_STATIC_FLOORPLAN_STRATEGY STREQUAL "default"
+       AND NOT V80_STATIC_FLOORPLAN_STRATEGY STREQUAL "slr0-only")
+        message(FATAL_ERROR
+            "V80_STATIC_FLOORPLAN_STRATEGY must be default or slr0-only")
+    endif()
+    if(NOT FDEV_NAME STREQUAL "v80"
+       AND NOT V80_STATIC_FLOORPLAN_STRATEGY STREQUAL "default")
+        message(FATAL_ERROR
+            "V80_STATIC_FLOORPLAN_STRATEGY is only supported for FDEV_NAME=v80")
+    endif()
     _coyote_collect_files(DEP_IMPLEMENTATION_INPUTS
         ${CYT_DIR}/hw/constraints/${FDEV_NAME}/static/impl
         ${CYT_DIR}/hw/constraints/${FDEV_NAME}/shell/impl
         ${CYT_DIR}/hw/constraints/${FDEV_NAME}/dynamic/impl
         ${CYT_DIR}/hw/constraints/${FDEV_NAME}/fplan
+        ${CYT_DIR}/hw/constraints/v80/fplan_slr0
         ${FPLAN_PATH}
         ${IMPLEMENTATION_INCREMENTAL_REFERENCE_DCP}
     )

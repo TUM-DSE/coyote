@@ -86,6 +86,15 @@ for {set j 0}  {$j < $cfg(n_reg)} {incr j} {
     eval $cmd
 }
 
+# Optional V80 static-shell envelope, applied to the integrated design before
+# application pblocks. This remains separate from EN_SHELL_PBLOCK: Versal
+# application-level PR does not support a nested shell RP.
+if {$cfg(v80_static_floorplan_strategy) eq "slr0-only"} {
+    set static_floorplan "$hw_dir/constraints/v80/fplan_slr0/v80_static_floorplan.xdc"
+    add_files -fileset [get_filesets constrs_1] $static_floorplan
+    set_property PROCESSING_ORDER LATE [get_files [file tail $static_floorplan]]
+}
+
 # vFPGA floorplan (provided by user)
 if {$cfg(fplan_path) != "0"} {
     add_files -fileset [get_filesets constrs_1] "$cfg(fplan_path)"

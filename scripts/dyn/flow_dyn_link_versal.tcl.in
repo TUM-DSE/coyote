@@ -33,6 +33,11 @@ if {[catch {
     set_property SCOPED_TO_CELLS {inst_shell} [get_files $shell_dcp]
     add_files -fileset [get_filesets constrs_1] "$hw_dir/constraints/$cfg(fdev)/shell/impl"
     add_dynamic_impl_constraints
+    if {$cfg(v80_static_floorplan_strategy) eq "slr0-only"} {
+        set static_floorplan "$hw_dir/constraints/v80/fplan_slr0/v80_static_floorplan.xdc"
+        add_files -fileset [get_filesets constrs_1] $static_floorplan
+        set_property PROCESSING_ORDER LATE [get_files [file tail $static_floorplan]]
+    }
     add_files -fileset [get_filesets constrs_1] "$cfg(fplan_path)"
     set_property PROCESSING_ORDER LATE [get_files [file tail $cfg(fplan_path)]]
 
@@ -45,6 +50,38 @@ if {[catch {
         lappend partitions $cell
     }
     link_design -mode default -reconfig_partitions $partitions -part $part -top cyt_top
+    if {$cfg(v80_static_floorplan_strategy) eq "slr0-only"} {
+        set static_axi_first_stage [get_cells -quiet -hierarchical -filter \
+            {IS_PRIMITIVE && NAME =~ "inst_static/inst_cnvrt_static/inst_s0_axi_main/genblk1[0].inst_reg/*"}]
+        foreach {pblock_name cells description} [list \
+            pblock_static_axi_first_stage $static_axi_first_stage "static AXI first-stage"] {
+            if {[llength $cells] == 0} {
+                error "V80 SLR0 floorplan did not find $description primitive cells"
+            }
+            set pblock [get_pblocks -quiet $pblock_name]
+            if {[llength $pblock] != 1} {
+                error "V80 SLR0 floorplan did not create $pblock_name"
+            }
+            set pblock_members [dict create]
+            foreach member [get_cells -quiet -of_objects $pblock] {
+                dict set pblock_members [get_property NAME $member] 1
+            }
+            foreach cell $cells {
+                set ancestor [get_property NAME $cell]
+                set assigned 0
+                while {$ancestor ne "."} {
+                    if {[dict exists $pblock_members $ancestor]} {
+                        set assigned 1
+                        break
+                    }
+                    set ancestor [file dirname $ancestor]
+                }
+                if {!$assigned} {
+                    error "V80 SLR0 floorplan did not constrain $cell in $pblock_name"
+                }
+            }
+        }
+    }
     if {$cfg(validate_region_layout) eq 1} {
         app_link_integrity_validate_region_layout_policy \
             $partitions ${REQUIRE_APPLICATION_PARTITION_LAYOUT}

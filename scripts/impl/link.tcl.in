@@ -56,7 +56,9 @@ if {$cfg(build_static) eq 1} {
         # The N=1 AMC build (EN_PR=0) needs none of the mesh, so it uses the
         # pre-mesh "Strategy A" floorplan (constraints/v80/fplan_amc) that routed
         # cleanly. See hw/constraints/v80/fplan_amc/v80_static_floorplan.xdc.
-        if {$cfg(fdev) eq "v80" && ($cfg(en_amc) eq 1 || \
+        if {$cfg(fdev) eq "v80" && $cfg(v80_static_floorplan_strategy) eq "slr0-only"} {
+            add_files -fileset [get_filesets constrs_1] "$hw_dir/constraints/v80/fplan_slr0"
+        } elseif {$cfg(fdev) eq "v80" && ($cfg(en_amc) eq 1 || \
              ([info exists cfg(en_apu)] && $cfg(en_apu) eq 1))} {
             add_files -fileset [get_filesets constrs_1] "$hw_dir/constraints/$cfg(fdev)/fplan_amc"
         } else {

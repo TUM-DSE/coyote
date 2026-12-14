@@ -10,13 +10,14 @@ root = pathlib.Path(sys.argv[1]).resolve()
 def run_flow(
     template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0,
     build_app=0, require_layout=0, require_pr_verify=0,
+    static_floorplan_strategy="default",
 ):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "config_0").mkdir()
         (work / "config_0/shell_routed_c0.dcp").touch()
         (work / "base.tcl").write_text(f"""
-array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_shell 1 build_app {build_app} validate_region_layout {validate_layout} shell_path {{{work}/shell}} app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
+array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_static 0 build_shell 1 build_app {build_app} validate_region_layout {validate_layout} v80_static_floorplan_strategy {static_floorplan_strategy} shell_path {{{work}/shell}} app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
 set dcp_dir {{{work}}}
 set rprt_dir {{{work}/reports}}
 set hw_dir hardware
@@ -29,6 +30,19 @@ proc color {{c message}} {{return $message}}
 proc version {{args}} {{return 2025.1}}
 proc get_files {{args}} {{return $args}}
 proc get_filesets {{args}} {{return $args}}
+proc get_pblocks {{args}} {{return [list [lindex $args end]]}}
+proc get_property {{property object}} {{return $object}}
+proc get_cells {{args}} {{
+    if {{[lsearch -exact $args "-of_objects"] >= 0}} {{
+        set pblock [lindex $args end]
+        if {{$pblock eq "pblock_static_axi_first_stage"}} {{return static_axi_cell}}
+        if {{$pblock eq "pblock_qdma_h2c_critical_metadata"}} {{return qdma_metadata_cell}}
+        return {{}}
+    }}
+    if {{[string first "genblk1" $args] >= 0}} {{return static_axi_cell}}
+    if {{[string first "mdma_axis" $args] >= 0}} {{return qdma_metadata_cell}}
+    return {{}}
+}}
 proc get_msg_config {{args}} {{return 0}}
 proc add_dynamic_impl_constraints {{}} {{puts "CALL add_dynamic_impl_constraints"}}
 foreach cmd {{create_project add_files set_property link_design write_checkpoint close_project open_checkpoint update_design lock_design pr_recombine write_device_image write_debug_probes exec}} {{
@@ -89,6 +103,14 @@ for regions in (1, 3):
 code, output = run_flow("dyn/flow_dyn_link_versal.tcl.in", 2, validate_layout=1)
 assert code == 0, output
 assert output.index("CALL link_design") < output.index("NATIVE_LAYOUT_VALIDATE") < output.index("CLEAN_LINK_GATE") < output.index("shell_linked_c0.dcp"), output
+
+code, output = run_flow(
+    "dyn/flow_dyn_link_versal.tcl.in", 3,
+    static_floorplan_strategy="slr0-only",
+)
+assert code == 0, output
+assert "constraints/v80/fplan_slr0/v80_static_floorplan.xdc" in output, output
+assert "CALL set_property PROCESSING_ORDER LATE" in output, output
 
 code, output = run_flow("impl/bitgen.tcl.in", 2, configs=2, build_app=1)
 assert code == 0, output
