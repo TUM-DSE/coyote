@@ -280,6 +280,14 @@ module design_dynamic_top #(
 {% else %}
     assign decouple_uclk = decouple;
 {% endif %}
+
+    // Every decoupler group below takes its own registered copy of the
+    // decouple vector (dcpl_copy), one cycle after decouple_uclk.
+{% if cnfg.en_uclk %}
+    wire decouple_clk = uclk;
+{% else %}
+    wire decouple_clk = aclk;
+{% endif %}
 	
 {% if cnfg.en_strm %}
     // ================-----------------------------------------------------------------
@@ -365,12 +373,16 @@ module design_dynamic_top #(
     AXI4S axis_host_in_service [N_REGIONS] ();
     AXI4S axis_host_out_service [N_REGIONS] ();
 
+{% if cnfg.en_external_dynamic_service_slot_status %}
+    logic [N_REGIONS-1:0] decouple_service;
+    dcpl_copy inst_decouple_copy_service (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_service));
+{% endif %}
     {{ cnfg.external_dynamic_service_top }} inst_external_dynamic_service (
 {% if cnfg.en_external_dynamic_service_control %}
         .s_axi_ctrl(s_axi_service_ctrl),
 {% endif %}
 {% if cnfg.en_external_dynamic_service_slot_status %}
-        .s_slot_decoupled(decouple_uclk),
+        .s_slot_decoupled(decouple_service),
 {% endif %}
 {% if cnfg.en_uclk %}
         .aclk(uclk),
@@ -390,16 +402,24 @@ module design_dynamic_top #(
     AXI4S axis_host_in_ul [N_REGIONS] ();
     AXI4S axis_host_out_ul [N_REGIONS] ();
 
-    axis_decoupler inst_host_dcpl_in  (.decouple(decouple_uclk), .s_axis(axis_host_in_service), .m_axis(axis_host_in_ul));
-    axis_decoupler inst_host_dcpl_out (.decouple(decouple_uclk), .s_axis(axis_host_out_ul),      .m_axis(axis_host_out_service));
+    logic [N_REGIONS-1:0] decouple_copy_01;
+    dcpl_copy inst_decouple_copy_01 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_01));
+    axis_decoupler inst_host_dcpl_in  (.decouple(decouple_copy_01), .s_axis(axis_host_in_service), .m_axis(axis_host_in_ul));
+    logic [N_REGIONS-1:0] decouple_copy_02;
+    dcpl_copy inst_decouple_copy_02 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_02));
+    axis_decoupler inst_host_dcpl_out (.decouple(decouple_copy_02), .s_axis(axis_host_out_ul),      .m_axis(axis_host_out_service));
 {% else %}
     // Decoupling
     // ----------------------------------------------------------------------
     AXI4S axis_host_in_ul [N_REGIONS] ();
     AXI4S axis_host_out_ul [N_REGIONS] ();
 
-    axis_decoupler inst_host_dcpl_in  (.decouple(decouple_uclk), .s_axis(axis_host_in_s4),    .m_axis(axis_host_in_ul));
-    axis_decoupler inst_host_dcpl_out (.decouple(decouple_uclk), .s_axis(axis_host_out_ul), .m_axis(axis_host_out_s4));
+    logic [N_REGIONS-1:0] decouple_copy_03;
+    dcpl_copy inst_decouple_copy_03 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_03));
+    axis_decoupler inst_host_dcpl_in  (.decouple(decouple_copy_03), .s_axis(axis_host_in_s4),    .m_axis(axis_host_in_ul));
+    logic [N_REGIONS-1:0] decouple_copy_04;
+    dcpl_copy inst_decouple_copy_04 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_04));
+    axis_decoupler inst_host_dcpl_out (.decouple(decouple_copy_04), .s_axis(axis_host_out_ul), .m_axis(axis_host_out_s4));
 {% endif %}
 
 {% if cnfg.fdev == 'v80' and cnfg.en_host_noc == 1 and cnfg.n_reg > 1 %}
@@ -1097,8 +1117,12 @@ module design_dynamic_top #(
     // ----------------------------------------------------------------------		
     AXI4S axis_card_in_ul [N_REGIONS*N_CARD_AXI] ();
     AXI4S axis_card_out_ul [N_REGIONS*N_CARD_AXI] ();
-    axis_decoupler #(.N_ID(N_REGIONS*N_CARD_AXI)) inst_card_dcpl_in  (.decouple(decouple_uclk), .s_axis(axis_card_in_s5),  .m_axis(axis_card_in_ul));
-    axis_decoupler #(.N_ID(N_REGIONS*N_CARD_AXI)) inst_card_dcpl_out (.decouple(decouple_uclk), .s_axis(axis_card_out_ul), .m_axis(axis_card_out_s5));
+    logic [N_REGIONS-1:0] decouple_copy_05;
+    dcpl_copy inst_decouple_copy_05 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_05));
+    axis_decoupler #(.N_ID(N_REGIONS*N_CARD_AXI)) inst_card_dcpl_in  (.decouple(decouple_copy_05), .s_axis(axis_card_in_s5),  .m_axis(axis_card_in_ul));
+    logic [N_REGIONS-1:0] decouple_copy_06;
+    dcpl_copy inst_decouple_copy_06 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_06));
+    axis_decoupler #(.N_ID(N_REGIONS*N_CARD_AXI)) inst_card_dcpl_out (.decouple(decouple_copy_06), .s_axis(axis_card_out_ul), .m_axis(axis_card_out_s5));
 		
 {% endif %}	
 {% if cnfg.en_net %}
@@ -1291,13 +1315,27 @@ module design_dynamic_top #(
     AXI4S #(.AXI4S_DATA_BITS(AXI_NET_BITS)) axis_rdma_out_req_ul [N_REGIONS] ();
     AXI4S #(.AXI4S_DATA_BITS(AXI_NET_BITS)) axis_rdma_out_rsp_ul [N_REGIONS] ();
 
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(rdma_sq_ul), .m_meta(rdma_sq_s3));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(rdma_cq_s3), .m_meta(rdma_cq_ul));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(rdma_rq_rd_s3), .m_meta(rdma_rq_rd_ul));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(rdma_rq_wr_s3), .m_meta(rdma_rq_wr_ul));
-    axis_decoupler (.decouple(decouple_uclk), .s_axis(axis_rdma_in_s3), .m_axis(axis_rdma_in_ul));
-    axis_decoupler (.decouple(decouple_uclk), .s_axis(axis_rdma_out_req_ul), .m_axis(axis_rdma_out_req_s3));
-    axis_decoupler (.decouple(decouple_uclk), .s_axis(axis_rdma_out_rsp_ul), .m_axis(axis_rdma_out_rsp_s3));
+    logic [N_REGIONS-1:0] decouple_copy_07;
+    dcpl_copy inst_decouple_copy_07 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_07));
+    meta_decoupler (.decouple(decouple_copy_07), .s_meta(rdma_sq_ul), .m_meta(rdma_sq_s3));
+    logic [N_REGIONS-1:0] decouple_copy_08;
+    dcpl_copy inst_decouple_copy_08 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_08));
+    meta_decoupler (.decouple(decouple_copy_08), .s_meta(rdma_cq_s3), .m_meta(rdma_cq_ul));
+    logic [N_REGIONS-1:0] decouple_copy_09;
+    dcpl_copy inst_decouple_copy_09 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_09));
+    meta_decoupler (.decouple(decouple_copy_09), .s_meta(rdma_rq_rd_s3), .m_meta(rdma_rq_rd_ul));
+    logic [N_REGIONS-1:0] decouple_copy_10;
+    dcpl_copy inst_decouple_copy_10 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_10));
+    meta_decoupler (.decouple(decouple_copy_10), .s_meta(rdma_rq_wr_s3), .m_meta(rdma_rq_wr_ul));
+    logic [N_REGIONS-1:0] decouple_copy_11;
+    dcpl_copy inst_decouple_copy_11 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_11));
+    axis_decoupler (.decouple(decouple_copy_11), .s_axis(axis_rdma_in_s3), .m_axis(axis_rdma_in_ul));
+    logic [N_REGIONS-1:0] decouple_copy_12;
+    dcpl_copy inst_decouple_copy_12 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_12));
+    axis_decoupler (.decouple(decouple_copy_12), .s_axis(axis_rdma_out_req_ul), .m_axis(axis_rdma_out_req_s3));
+    logic [N_REGIONS-1:0] decouple_copy_13;
+    dcpl_copy inst_decouple_copy_13 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_13));
+    axis_decoupler (.decouple(decouple_copy_13), .s_axis(axis_rdma_out_rsp_ul), .m_axis(axis_rdma_out_rsp_s3));
 
 {% endif %}
 {% if cnfg.en_tcp %}
@@ -1484,10 +1522,18 @@ module design_dynamic_top #(
     AXI4SR #(.AXI4S_DATA_BITS(AXI_NET_BITS)) axis_tcp_in_ul [N_REGIONS]();
     AXI4SR #(.AXI4S_DATA_BITS(AXI_NET_BITS)) axis_tcp_out_ul [N_REGIONS]();
     
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(tcp_rq_s3), .m_meta(tcp_rq_ul));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(tcp_sq_ul), .m_meta(tcp_sq_s3));
-    axisr_decoupler (.decouple(decouple_uclk), .s_axis(axis_tcp_in_s3),    .m_axis(axis_tcp_in_ul));
-    axisr_decoupler (.decouple(decouple_uclk), .s_axis(axis_tcp_out_ul), .m_axis(axis_tcp_out_s3));
+    logic [N_REGIONS-1:0] decouple_copy_14;
+    dcpl_copy inst_decouple_copy_14 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_14));
+    meta_decoupler (.decouple(decouple_copy_14), .s_meta(tcp_rq_s3), .m_meta(tcp_rq_ul));
+    logic [N_REGIONS-1:0] decouple_copy_15;
+    dcpl_copy inst_decouple_copy_15 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_15));
+    meta_decoupler (.decouple(decouple_copy_15), .s_meta(tcp_sq_ul), .m_meta(tcp_sq_s3));
+    logic [N_REGIONS-1:0] decouple_copy_16;
+    dcpl_copy inst_decouple_copy_16 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_16));
+    axisr_decoupler (.decouple(decouple_copy_16), .s_axis(axis_tcp_in_s3),    .m_axis(axis_tcp_in_ul));
+    logic [N_REGIONS-1:0] decouple_copy_17;
+    dcpl_copy inst_decouple_copy_17 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_17));
+    axisr_decoupler (.decouple(decouple_copy_17), .s_axis(axis_tcp_out_ul), .m_axis(axis_tcp_out_s3));
 
 {% endif %}
 
@@ -1511,15 +1557,25 @@ module design_dynamic_top #(
     // ----------------------------------------------------------------------
     AXI4L axi_ctrl_s0 [N_REGIONS] ();
 
+    // Each region's control pipelines take their own registered reset copy
+    // (2 cycles) so that the copy sits next to the pipeline registers.
+    logic [N_REGIONS-1:0] control_ingress_aresetn;
+    logic [N_REGIONS-1:0] region_control_aresetn;
+
+    for(genvar i = 0; i < N_REGIONS; i++) begin : control_reset
+        reset_pipe #(.N_STAGES(2)) inst_ingress_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(control_ingress_aresetn[i]));
+        reset_pipe #(.N_STAGES(2)) inst_region_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(region_control_aresetn[i]));
+    end
+
     for(genvar i = 0; i < N_REGIONS; i++) begin : control_ingress_pipeline
-        axil_reg_array #(.N_STAGES(N_REG_DYN_HOST_S0)) inst_control (.aclk(aclk), .aresetn(aresetn), .s_axi(s_axi_ctrl[i]), .m_axi(axi_ctrl_s0[i]));
+        axil_reg_array #(.N_STAGES(N_REG_DYN_HOST_S0)) inst_control (.aclk(aclk), .aresetn(control_ingress_aresetn[i]), .s_axi(s_axi_ctrl[i]), .m_axi(axi_ctrl_s0[i]));
     end
 
 {% if cnfg.en_avx %}
     AXI4 #(.AXI4_DATA_BITS(AVX_DATA_BITS)) axim_ctrl_s0 [N_REGIONS] ();
 
     for(genvar i = 0; i < N_REGIONS; i++) begin : avx_control_ingress_pipeline
-        axim_reg_array #(.N_STAGES(N_REG_DYN_HOST_S0)) inst_control (.aclk(aclk), .aresetn(aresetn), .s_axi(s_axim_ctrl[i]), .m_axi(axim_ctrl_s0[i]));
+        axim_reg_array #(.N_STAGES(N_REG_DYN_HOST_S0)) inst_control (.aclk(aclk), .aresetn(control_ingress_aresetn[i]), .s_axi(s_axim_ctrl[i]), .m_axi(axim_ctrl_s0[i]));
     end
 
 {% endif %}
@@ -1586,13 +1642,13 @@ module design_dynamic_top #(
         meta_reg_array #(.DATA_BITS($bits(ack_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_read_cq (.aclk(uclk), .aresetn(uresetn), .s_meta(bpss_rd_cq_s0[i]), .m_meta(bpss_rd_cq_s1[i]));
         meta_reg_array #(.DATA_BITS($bits(ack_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_write_cq (.aclk(uclk), .aresetn(uresetn), .s_meta(bpss_wr_cq_s0[i]), .m_meta(bpss_wr_cq_s1[i]));
 {% else %}
-        axil_reg_array #(.N_STAGES(N_REG_DYN_HOST_S0)) inst_control (.aclk(aclk), .aresetn(aresetn), .s_axi(axi_ctrl_user_s0[i]), .m_axi(axi_ctrl_user_s1[i]));
-        meta_reg_array #(.DATA_BITS(64), .N_STAGES(N_REG_DYN_HOST_S1)) inst_notify (.aclk(aclk), .aresetn(aresetn), .s_meta(notify_s1[i]), .m_meta(notify_s0[i]));
-        meta_reg_array #(.DATA_BITS($bits(dreq_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_host_sq (.aclk(aclk), .aresetn(aresetn), .s_meta(host_sq_s0[i]), .m_meta(host_sq_s1[i]));
-        meta_reg_array #(.DATA_BITS($bits(req_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_read_sq (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_rd_sq_s1[i]), .m_meta(bpss_rd_sq_s0[i]));
-        meta_reg_array #(.DATA_BITS($bits(req_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_write_sq (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_wr_sq_s1[i]), .m_meta(bpss_wr_sq_s0[i]));
-        meta_reg_array #(.DATA_BITS($bits(ack_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_read_cq (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_rd_cq_s0[i]), .m_meta(bpss_rd_cq_s1[i]));
-        meta_reg_array #(.DATA_BITS($bits(ack_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_write_cq (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_wr_cq_s0[i]), .m_meta(bpss_wr_cq_s1[i]));
+        axil_reg_array #(.N_STAGES(N_REG_DYN_HOST_S0)) inst_control (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_axi(axi_ctrl_user_s0[i]), .m_axi(axi_ctrl_user_s1[i]));
+        meta_reg_array #(.DATA_BITS(64), .N_STAGES(N_REG_DYN_HOST_S1)) inst_notify (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_meta(notify_s1[i]), .m_meta(notify_s0[i]));
+        meta_reg_array #(.DATA_BITS($bits(dreq_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_host_sq (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_meta(host_sq_s0[i]), .m_meta(host_sq_s1[i]));
+        meta_reg_array #(.DATA_BITS($bits(req_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_read_sq (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_meta(bpss_rd_sq_s1[i]), .m_meta(bpss_rd_sq_s0[i]));
+        meta_reg_array #(.DATA_BITS($bits(req_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_write_sq (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_meta(bpss_wr_sq_s1[i]), .m_meta(bpss_wr_sq_s0[i]));
+        meta_reg_array #(.DATA_BITS($bits(ack_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_read_cq (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_meta(bpss_rd_cq_s0[i]), .m_meta(bpss_rd_cq_s1[i]));
+        meta_reg_array #(.DATA_BITS($bits(ack_t)), .N_STAGES(N_REG_DYN_HOST_S1)) inst_write_cq (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_meta(bpss_wr_cq_s0[i]), .m_meta(bpss_wr_cq_s1[i]));
 
 {% endif %}
     end	
@@ -1608,13 +1664,27 @@ module design_dynamic_top #(
     metaIntf #(.STYPE(ack_t)) bpss_wr_cq_ul [N_REGIONS] ();
     
 
-    axil_decoupler (.decouple(decouple_uclk), .s_axi(axi_ctrl_user_s1), .m_axi(axi_ctrl_user_ul));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(notify_ul), .m_meta(notify_s1));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(host_sq_s1), .m_meta(host_sq_ul));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(bpss_rd_sq_ul), .m_meta(bpss_rd_sq_s1));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(bpss_wr_sq_ul), .m_meta(bpss_wr_sq_s1));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(bpss_rd_cq_s1), .m_meta(bpss_rd_cq_ul));
-    meta_decoupler (.decouple(decouple_uclk), .s_meta(bpss_wr_cq_s1), .m_meta(bpss_wr_cq_ul));
+    logic [N_REGIONS-1:0] decouple_copy_18;
+    dcpl_copy inst_decouple_copy_18 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_18));
+    axil_decoupler (.decouple(decouple_copy_18), .s_axi(axi_ctrl_user_s1), .m_axi(axi_ctrl_user_ul));
+    logic [N_REGIONS-1:0] decouple_copy_19;
+    dcpl_copy inst_decouple_copy_19 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_19));
+    meta_decoupler (.decouple(decouple_copy_19), .s_meta(notify_ul), .m_meta(notify_s1));
+    logic [N_REGIONS-1:0] decouple_copy_20;
+    dcpl_copy inst_decouple_copy_20 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_20));
+    meta_decoupler (.decouple(decouple_copy_20), .s_meta(host_sq_s1), .m_meta(host_sq_ul));
+    logic [N_REGIONS-1:0] decouple_copy_21;
+    dcpl_copy inst_decouple_copy_21 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_21));
+    meta_decoupler (.decouple(decouple_copy_21), .s_meta(bpss_rd_sq_ul), .m_meta(bpss_rd_sq_s1));
+    logic [N_REGIONS-1:0] decouple_copy_22;
+    dcpl_copy inst_decouple_copy_22 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_22));
+    meta_decoupler (.decouple(decouple_copy_22), .s_meta(bpss_wr_sq_ul), .m_meta(bpss_wr_sq_s1));
+    logic [N_REGIONS-1:0] decouple_copy_23;
+    dcpl_copy inst_decouple_copy_23 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_23));
+    meta_decoupler (.decouple(decouple_copy_23), .s_meta(bpss_rd_cq_s1), .m_meta(bpss_rd_cq_ul));
+    logic [N_REGIONS-1:0] decouple_copy_24;
+    dcpl_copy inst_decouple_copy_24 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_24));
+    meta_decoupler (.decouple(decouple_copy_24), .s_meta(bpss_wr_cq_s1), .m_meta(bpss_wr_cq_ul));
 
     // ================-----------------------------------------------------------------
 	// MMU and CONFIG 
@@ -1720,11 +1790,14 @@ module design_dynamic_top #(
     logic [15:0] r5_status_endpoint;
     logic [31:0] r5_status_generation;
 
+    logic [N_REGIONS-1:0] decouple_r5_provider;
+    dcpl_copy inst_decouple_copy_r5_provider (.aclk(aclk), .s_decouple(decouple), .m_decouple(decouple_r5_provider));
+
     r5_coprocessor_provider_stack #(
         .QUEUE_DEPTH({{ cnfg.v80_r5_provider_depth | default(4, true) }}),
         .MAX_PACKET_BEATS({{ cnfg.v80_r5_provider_max_beats | default(64, true) }})
     ) inst_r5_provider (
-        .aclk(aclk), .aresetn(aresetn), .application_decoupled(decouple[0]),
+        .aclk(aclk), .aresetn(aresetn), .application_decoupled(decouple_r5_provider[0]),
         .cpu_awaddr(s_axi_r5_provider.awaddr), .cpu_awprot(s_axi_r5_provider.awprot),
         .cpu_awvalid(s_axi_r5_provider.awvalid), .cpu_awready(s_axi_r5_provider.awready),
         .cpu_wdata(s_axi_r5_provider.wdata), .cpu_wstrb(s_axi_r5_provider.wstrb),
