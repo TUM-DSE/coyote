@@ -51,7 +51,11 @@ AXI4 #(.AXI4_DATA_BITS(AVX_DATA_BITS)) axi_s [N_STAGES+1] ();
 `AXI_ASSIGN(axi_s[N_STAGES], m_axi)
 
 for(genvar i = 0; i < N_STAGES; i++) begin : stages
-    axim_reg inst_reg (.aclk(aclk), .aresetn(aresetn), .s_axi(axi_s[i]), .m_axi(axi_s[i+1]));  
+    // Each stage takes its own reset register so the reset follows the
+    // stages across the device (+1 reset cycle).
+    logic stage_aresetn;
+    reset_pipe #(.N_STAGES(1)) inst_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(stage_aresetn));
+    axim_reg inst_reg (.aclk(aclk), .aresetn(stage_aresetn), .s_axi(axi_s[i]), .m_axi(axi_s[i+1]));  
 end
 
 endmodule

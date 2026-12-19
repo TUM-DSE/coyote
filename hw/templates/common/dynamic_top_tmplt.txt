@@ -1558,13 +1558,13 @@ module design_dynamic_top #(
     AXI4L axi_ctrl_s0 [N_REGIONS] ();
 
     // Each region's control pipelines take their own registered reset copy
-    // (2 cycles) so that the copy sits next to the pipeline registers.
+    // (1 cycle); every pipeline stage then registers its own copy.
     logic [N_REGIONS-1:0] control_ingress_aresetn;
     logic [N_REGIONS-1:0] region_control_aresetn;
 
     for(genvar i = 0; i < N_REGIONS; i++) begin : control_reset
-        reset_pipe #(.N_STAGES(2)) inst_ingress_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(control_ingress_aresetn[i]));
-        reset_pipe #(.N_STAGES(2)) inst_region_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(region_control_aresetn[i]));
+        reset_pipe #(.N_STAGES(1)) inst_ingress_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(control_ingress_aresetn[i]));
+        reset_pipe #(.N_STAGES(1)) inst_region_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(region_control_aresetn[i]));
     end
 
     for(genvar i = 0; i < N_REGIONS; i++) begin : control_ingress_pipeline

@@ -57,7 +57,10 @@ logic [PNTR_BITS:0] n_entries;
 logic isFull;
 logic isEmpty;
 
-logic [FIFO_SIZE-1:0][DATA_BITS-1:0] data;
+// Payload storage is not reset (it starts at zero after configuration):
+// data_out is only meaningful while ready_rd is set, and leaving reset off
+// the storage keeps the reset net off every payload register.
+logic [FIFO_SIZE-1:0][DATA_BITS-1:0] data = '0;
 
 // FIFO flags
 assign isFull = (n_entries == FIFO_SIZE);
@@ -68,17 +71,18 @@ genvar i;
 always_ff @(posedge aclk) begin
 	if(aresetn == 1'b0) begin
 		 n_entries <= 0;
-		 data <= 0;
 	end else begin
 		 // Number of entries
 		 if (rd && !isEmpty && (!wr || isFull))
 		 	n_entries <= n_entries - 1;
 		 else if (wr && !isFull && (!rd || isEmpty))
 		 	n_entries <= n_entries + 1;
-		 // Data
-		 if(wr && !isFull)
-		 	data[wr_pntr] <= data_in;
 	end
+end
+
+always_ff @(posedge aclk) begin
+	if(wr && !isFull)
+		data[wr_pntr] <= data_in;
 end
 
 always_ff @(posedge aclk) begin
