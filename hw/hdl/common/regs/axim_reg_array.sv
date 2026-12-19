@@ -52,10 +52,18 @@ AXI4 #(.AXI4_DATA_BITS(AVX_DATA_BITS)) axi_s [N_STAGES+1] ();
 
 for(genvar i = 0; i < N_STAGES; i++) begin : stages
     // Each stage takes its own reset register so the reset follows the
-    // stages across the device (+1 reset cycle).
+    // stages across the device (+1 reset cycle). Inner stages are two-entry
+    // buffers with registered ready and unreset payload, so only their
+    // occupancy is reset and only local state enables the payload. The last
+    // stage keeps the register slice, which drives the consumer directly
+    // from registers.
     logic stage_aresetn;
     reset_pipe #(.N_STAGES(1)) inst_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(stage_aresetn));
-    axim_reg inst_reg (.aclk(aclk), .aresetn(stage_aresetn), .s_axi(axi_s[i]), .m_axi(axi_s[i+1]));  
+    if (i < N_STAGES-1) begin : buffered
+        axi_buffer #(.REGISTER_RESPONSES(1'b1)) inst_reg (.aclk(aclk), .aresetn(stage_aresetn), .s_axi(axi_s[i]), .m_axi(axi_s[i+1]));
+    end else begin : sliced
+        axim_reg inst_reg (.aclk(aclk), .aresetn(stage_aresetn), .s_axi(axi_s[i]), .m_axi(axi_s[i+1]));
+    end
 end
 
 endmodule
