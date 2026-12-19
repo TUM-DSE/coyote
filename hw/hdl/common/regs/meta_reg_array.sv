@@ -47,11 +47,18 @@ metaIntf #(.STYPE(logic[DATA_BITS-1:0])) meta_s [N_STAGES+1] (.*);
 `META_ASSIGN(s_meta, meta_s[0])
 `META_ASSIGN(meta_s[N_STAGES], m_meta)
 
+// The reset travels along the stages, one register per stage, so each reset
+// hop is as short as a data hop. Stage i leaves reset i+1 cycles after
+// the entry reset; every stage holds ready low while in reset. An entry register
+// sits between the reset source and the first stage (+1 cycle).
+logic [N_STAGES:0] reset_chain;
+reset_pipe #(.N_STAGES(1)) inst_entry_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(reset_chain[0]));
+
 for(genvar i = 0; i < N_STAGES; i++) begin : stages
-    // Each stage takes its own reset register so the reset follows the
-    // stages across the device (+1 reset cycle).
+    // Each stage registers its own reset from the previous stage.
     logic stage_aresetn;
-    reset_pipe #(.N_STAGES(1)) inst_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(stage_aresetn));
+    reset_pipe #(.N_STAGES(1)) inst_reset (.aclk(aclk), .s_aresetn(reset_chain[i]), .m_aresetn(stage_aresetn));
+    assign reset_chain[i+1] = stage_aresetn;
     meta_reg #(.DATA_BITS(DATA_BITS)) inst_reg (.aclk(aclk), .aresetn(stage_aresetn), .s_meta(meta_s[i]), .m_meta(meta_s[i+1]));  
 end
 

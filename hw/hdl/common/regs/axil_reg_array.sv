@@ -49,11 +49,18 @@ AXI4L axi_s [N_STAGES+1] (.*);
 `AXIL_ASSIGN(s_axi, axi_s[0])
 `AXIL_ASSIGN(axi_s[N_STAGES], m_axi)
 
+// The reset travels along the stages, one register per stage, so each reset
+// hop is as short as a data hop. Stage i leaves reset i+1 cycles after
+// the entry reset; every stage holds ready low while in reset. An entry register
+// sits between the reset source and the first stage (+1 cycle).
+logic [N_STAGES:0] reset_chain;
+reset_pipe #(.N_STAGES(1)) inst_entry_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(reset_chain[0]));
+
 for(genvar i = 0; i < N_STAGES; i++) begin : stages
-    // Each stage takes its own reset register so the reset follows the
-    // stages across the device (+1 reset cycle).
+    // Each stage registers its own reset from the previous stage.
     logic stage_aresetn;
-    reset_pipe #(.N_STAGES(1)) inst_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(stage_aresetn));
+    reset_pipe #(.N_STAGES(1)) inst_reset (.aclk(aclk), .s_aresetn(reset_chain[i]), .m_aresetn(stage_aresetn));
+    assign reset_chain[i+1] = stage_aresetn;
     axil_reg inst_reg (.aclk(aclk), .aresetn(stage_aresetn), .s_axi(axi_s[i]), .m_axi(axi_s[i+1]));  
 end
 
