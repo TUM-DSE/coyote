@@ -81,9 +81,10 @@ if {$cfg(en_pr) eq 0} {
             if {$cfg(en_apu) eq 1} {
                 file mkdir "$bit_dir/static_files"
                 puts "[color $clr_flow "** Building APU firmware (apu.elf) ..."]"
-                exec bash "$root_dir/fw/apu_v80/build.sh" >@ stdout 2>@ stderr
-                file copy -force "$root_dir/fw/apu_v80/build/apu_first_light.elf" \
-                    "$bit_dir/static_files/apu.elf"
+                # Build straight into the bitstream directory: the source tree may be
+                # read-only (e.g. a Nix store path).
+                exec bash "$root_dir/fw/apu_v80/build.sh" "$bit_dir/static_files/apu.elf" \
+                    >@ stdout 2>@ stderr
             }
 
             # R5 co-processor provider firmware (V80 + EN_V80_R5_PROVIDER=1):
