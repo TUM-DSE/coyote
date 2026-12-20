@@ -43,8 +43,8 @@
 #include <time.h>
 #include <sys/mman.h>
 
-#define VFPGA_CTRL_PHYS  0x400120000UL
-#define MBOX_PHYS        0x001F00000UL
+#define VFPGA_CTRL_PHYS_DEFAULT  0x400120000UL
+#define MBOX_PHYS_DEFAULT        0x001F00000UL
 #define MAP_SZ           0x1000UL       /* one page each; both bases are page aligned */
 
 /* Verdict register file (64-bit words), mirrors coprocessor_verdict.hpp. */
@@ -55,6 +55,16 @@ enum { VMAGIC = 0, VERD0, VERD1, VERD2, VERD3 };
 enum { REQ = 0, REQ_SEQ = 1 };          /* request line  @ +0x00 (host writes) */
 enum { RESP = 0, RESP_SEQ = 1 };        /* response line @ +0x40 (A72 writes)  */
 #define RESP_LINE_OFF 0x40              /* separate 64-byte cache line */
+
+/* Physical bases; A72_VFPGA_CTRL / A72_VFPGA_MBOX override them (e.g. for an emulated
+ * board whose vFPGA registers are mocked elsewhere). */
+static unsigned long VFPGA_CTRL_PHYS = VFPGA_CTRL_PHYS_DEFAULT;
+static unsigned long MBOX_PHYS = MBOX_PHYS_DEFAULT;
+
+static unsigned long env_addr(const char *name, unsigned long dflt) {
+    const char *v = getenv(name);
+    return (v && *v) ? strtoul(v, NULL, 0) : dflt;
+}
 
 static volatile void *map_phys(int fd, unsigned long phys) {
     void *p = mmap(NULL, MAP_SZ, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)phys);
@@ -124,6 +134,12 @@ static int do_mbox(int fd, int n) {
 }
 
 int main(int argc, char **argv) {
+    VFPGA_CTRL_PHYS = env_addr("A72_VFPGA_CTRL", VFPGA_CTRL_PHYS_DEFAULT);
+    MBOX_PHYS = env_addr("A72_VFPGA_MBOX", MBOX_PHYS_DEFAULT);
+    if ((VFPGA_CTRL_PHYS | MBOX_PHYS) & (MAP_SZ - 1)) {
+        fprintf(stderr, "A72_VFPGA_CTRL/A72_VFPGA_MBOX must be page aligned\n");
+        return 2;
+    }
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd < 0) { fprintf(stderr, "open /dev/mem: %s\n", strerror(errno)); return 2; }
 
