@@ -258,7 +258,9 @@ proc add_dynamic_impl_constraints {} {
     set selected {}
     foreach xdc [lsort [glob -nocomplain "$hw_dir/constraints/$cnfg(fdev)/dynamic/impl/*.xdc"]] {
         set name [file tail $xdc]
-        if {$cnfg(en_dcard) eq 0 && [string match "*ddr*" $name]} { continue }
+        # The V80 static owns its DDR4 controller when the AMC or the A72 is enabled.
+        set static_ddr4 [expr {$cnfg(fdev) eq "v80" && ([info exists cnfg(en_amc)] && $cnfg(en_amc) eq 1 || [info exists cnfg(en_apu)] && $cnfg(en_apu) eq 1)}]
+        if {$cnfg(en_dcard) eq 0 && !$static_ddr4 && [string match "*ddr*" $name]} { continue }
         if {$cnfg(en_hcard) eq 0 && [string match "*hbm*" $name]} { continue }
         if {$cnfg(en_net_0) eq 0 && [string match "*net_0*" $name]} { continue }
         if {$cnfg(en_net_1) eq 0 && [string match "*net_1*" $name]} { continue }
