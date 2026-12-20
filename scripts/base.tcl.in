@@ -113,6 +113,7 @@ set cfg(en_aurora_1)            ${EN_AURORA_1}
 set cfg(n_aurora_axi)           ${N_AURORA_AXI}
 set cfg(en_amc)                 ${EN_AMC}
 set cfg(en_apu)                 ${EN_APU}
+set cfg(cpm_cdo_reference)      "${V80_CPM_CDO_REFERENCE}"
 set cfg(aved_iprepo)            "${AVED_IPREPO_PATH}"
 set cfg(pmtu)                   ${PMTU_HOST}
 set cfg(pmtu_host)              ${PMTU_HOST}
