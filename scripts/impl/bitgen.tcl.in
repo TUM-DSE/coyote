@@ -39,6 +39,22 @@ if {$cfg(build_app) eq 1 && $cfg(fpga_arch) eq "versal" && $cfg(en_pr) eq 1} {
 }
 file delete -force "$bit_dir/complete"
 
+# V80 PLM without the UART boot log (see V80_PLM_UART_LOG in FindCoyoteHW.cmake):
+# keep the PLM application Vivado builds so it can be rebuilt before Bootgen.
+proc v80_plm_quiet {} {
+    upvar #0 cfg cfg
+    return [expr {$cfg(fdev) eq "v80" && !([info exists cfg(v80_plm_uart_log)] && $cfg(v80_plm_uart_log) eq 1)}]
+}
+proc v80_plm_rebuild {bit_dir root_dir} {
+    if {[v80_plm_quiet]} {
+        exec bash "$root_dir/scripts/impl/plm_no_uart_print.sh" \
+            "$bit_dir/retains/versal_plm" "$bit_dir/gen_files/plm.elf" >@ stdout 2>@ stderr
+    }
+}
+if {[v80_plm_quiet]} {
+    set_param hsi.retainPlmAppDir 1
+}
+
 ########################################################################################################
 # GENERATE BITSTREAMS
 ########################################################################################################
@@ -105,6 +121,7 @@ if {$cfg(en_pr) eq 0} {
             exec rm "$bit_dir/cyt_top.pdi"
             # Prepare the base BIF (adds boot_device { pcie } for PCIe boot).
             exec python fix_bif.py "$bit_dir/cyt_top.bif"
+            v80_plm_rebuild $bit_dir $root_dir
 
             # PDI assembly. Two orthogonal questions:
             #   which R5-0 image (AMC firmware, the co-processor provider, or none)
@@ -172,6 +189,7 @@ if {$cfg(en_pr) eq 0} {
             # Add boot_device property and regenerate bitstream
             exec rm "$bit_dir/cyt_top.pdi"
             exec python fix_bif.py "$bit_dir/cyt_top.bif"
+            v80_plm_rebuild $bit_dir $root_dir
             exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top.pdi"
         } else {
             puts "ERROR: Unsupported FPGA architecture: $cfg(fpga_arch)"
@@ -231,6 +249,7 @@ if {$cfg(en_pr) eq 0} {
             # Add boot_device property and regenerate bitstream
             exec rm "$bit_dir/cyt_top.pdi"
             exec python fix_bif.py "$bit_dir/cyt_top.bif"
+            v80_plm_rebuild $bit_dir $root_dir
             exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top.pdi"
         } else {
             puts "ERROR: Unsupported FPGA architecture: $cfg(fpga_arch)"

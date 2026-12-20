@@ -213,6 +213,15 @@ set(AVED_IPREPO_PATH "" CACHE PATH "AVED iprepo containing cmd_queue, hw_discove
 # PMC->DDR load path all come from the AMC integration.
 set(EN_APU 0 CACHE STRING "Enable A72/APU (Linux) integration on V80; requires EN_AMC=1")
 
+# The PLM that Vivado builds for a V80 static whose CIPS enables a PS UART (every
+# static rebuilt from hw/bd/versal/cr_pci.tcl; the shipped static has none) prints its
+# boot log to UART0, and with those prints CPM5 PCIe link training stalls after a PDI
+# load. By default bitgen therefore rebuilds that PLM without UART prints (see
+# scripts/impl/plm_no_uart_print.sh); the log stays in the PLM's memory buffer.
+# Set to 1 to keep Vivado's PLM with the UART log, e.g. to debug boot on a board
+# whose PCIe link is not needed.
+set(V80_PLM_UART_LOG 0 CACHE STRING "Keep the PLM boot log on the V80 PS UART (breaks CPM5 PCIe link-up)")
+
 ##
 ## RECONFIGURATION
 ##
