@@ -106,14 +106,6 @@ if {$cfg(en_pr) eq 0} {
             # Prepare the base BIF (adds boot_device { pcie } for PCIe boot).
             exec python fix_bif.py "$bit_dir/cyt_top.bif"
 
-            # Rebuilt static layers: restore the reference CPM5 PCIe bring-up order
-            # (see V80_CPM_CDO_REFERENCE in FindCoyoteHW.cmake).
-            if {$cfg(cpm_cdo_reference) ne ""} {
-                exec python "$root_dir/scripts/impl/cpm_cdo_order.py" \
-                    --reference $cfg(cpm_cdo_reference) --write "$bit_dir/gen_files/cpm_data.cdo" \
-                    >@ stdout 2>@ stderr
-            }
-
             # PDI assembly. Two orthogonal questions:
             #   which R5-0 image (AMC firmware, the co-processor provider, or none)
             #   and whether an A72-0 image is present (EN_APU).

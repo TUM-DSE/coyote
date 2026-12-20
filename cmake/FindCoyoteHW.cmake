@@ -213,14 +213,6 @@ set(AVED_IPREPO_PATH "" CACHE PATH "AVED iprepo containing cmd_queue, hw_discove
 # PMC->DDR load path all come from the AMC integration.
 set(EN_APU 0 CACHE STRING "Enable A72/APU (Linux) integration on V80; requires EN_AMC=1")
 
-# A static layer rebuilt with Vivado 2025.1 gets a CPM5 CPM_DATA_POST sequence that
-# differs from Coyote's shipped V80 static: the same writes reordered, without the
-# PCIE1 divider-override clear. With a reference cpm_data.cdo (for example
-# hw/checkpoints/static_v80_gen4_cpm_data.cdo), bitgen restores the reference order
-# before Bootgen, and fails if the CPM configuration differs otherwise.
-# See scripts/impl/cpm_cdo_order.py.
-set(V80_CPM_CDO_REFERENCE "" CACHE STRING "Reference cpm_data.cdo whose CPM_DATA_POST order a rebuilt V80 static adopts")
-
 ##
 ## RECONFIGURATION
 ##
