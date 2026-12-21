@@ -9,14 +9,15 @@ root = pathlib.Path(sys.argv[1]).resolve()
 
 def run_flow(
     template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0,
-    build_app=0, require_layout=0, require_pr_verify=0,
+    build_app=0, require_layout=0, require_pr_verify=0, extra_cfg="",
 ):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "config_0").mkdir()
         (work / "config_0/shell_routed_c0.dcp").touch()
         (work / "base.tcl").write_text(f"""
-array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_shell 1 build_app {build_app} validate_region_layout {validate_layout} shell_path {{{work}/shell}} app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
+array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pblock {nested} fplan_path floorplan.xdc static_path static fdev v80 pcie_gen 4 en_pr 1 build_shell 1 build_app {build_app} validate_region_layout {validate_layout} shell_path {{{work}/shell}} app_parent_reference 0 app_regions {{{' '.join(str(r) for r in range(regions))}}} {extra_cfg}}}
+set build_dir {{{work}}}
 set dcp_dir {{{work}}}
 set rprt_dir {{{work}/reports}}
 set hw_dir hardware
@@ -86,6 +87,23 @@ for regions in (1, 3):
         assert f"-cell {cells[r]} " in line and line.endswith(f"/config_0/vfpga_c0_{r}.pdi"), output
     assert "shell_top.pdi" not in output, output
     assert "CALL write_device_image -force -no_partial_pdifile" in output, output
+
+# A PR shell without the A72 keeps its single-step image. With the A72 the
+# static is re-implemented inside the shell, so the full image gets the same
+# base PDI and delayed-handoff A72 image as a static build; partials do not.
+code, output = run_flow("impl/bitgen.tcl.in", 3)
+assert code == 0, output
+assert "cyt_top_base.pdi" not in output and "--combine" not in output, output
+code, output = run_flow(
+    "impl/bitgen.tcl.in", 3,
+    extra_cfg="en_apu 1 en_amc 0 en_v80_r5_provider 0",
+)
+assert code == 0, output
+assert "fw/apu_v80/build.sh" in output and "static_files/apu.elf" in output, output
+combine = next(line for line in output.splitlines() if "--combine" in line)
+assert "bitstreams/cyt_top_base.pdi - bitstreams/static_files/apu.elf" in combine, output
+assert output.index("cyt_top_base.pdi") < output.index("--combine") < output.rindex("cyt_top_combine.bif"), output
+assert output.count("CALL write_device_image -force -cell") == 3, output
 
 code, output = run_flow("dyn/flow_dyn_link_versal.tcl.in", 2, validate_layout=1)
 assert code == 0, output

@@ -215,9 +215,11 @@ set(AVED_IPREPO_PATH "" CACHE PATH "AVED iprepo containing cmd_queue, hw_discove
 # tie-off with a reachability probe. This is the hardware Linux on the A72 needs;
 # see docs/superpowers/specs/2026-08-18-a72-linux-vfpga-design.md.
 #
-# It builds on top of EN_AMC: the DDR4 controller, the M00_INI route to it and the
-# PMC->DDR load path all come from the AMC integration.
-set(EN_APU 0 CACHE STRING "Enable A72/APU (Linux) integration on V80; requires EN_AMC=1")
+# It shares the DDR4 controller, the M00_INI route to it and the PMC->DDR load
+# path with EN_AMC but does not require it. The APU changes only the static layer,
+# so it also works with application-level reconfiguration (EN_PR=1), where the
+# static is re-implemented with the shell and the full image gets the A72 image.
+set(EN_APU 0 CACHE STRING "Enable A72/APU (Linux) integration on V80")
 
 # The PLM that Vivado builds for a V80 static whose CIPS enables a PS UART (every
 # static rebuilt from hw/bd/versal/cr_pci.tcl; the shipped static has none) prints its
