@@ -213,6 +213,7 @@ set cfg(n_net_chan)             ${N_NET_CHAN}
 set cfg(mult_regions)           ${MULT_REGIONS}
 set cfg(en_user_reg)            ${EN_USER_REG}
 set cfg(en_user_host_output_reg) ${EN_USER_HOST_OUTPUT_REG}
+set cfg(en_user_host_forward) ${EN_USER_HOST_FORWARD}
 set cfg(en_debug_reset_copies)   ${EN_DEBUG_RESET_COPIES}
 set cfg(en_app_reset_copies)     ${EN_APP_RESET_COPIES}
 set cfg(en_xterm)               ${EN_XTERM}

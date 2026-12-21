@@ -85,6 +85,11 @@ set(SIM_EXTERNAL_DYNAMIC_SERVICE 0 CACHE STRING "Include the registered external
 # Enable streams from host
 set(EN_STRM 1 CACHE STRING "Enable host streams")
 set(EN_USER_HOST_OUTPUT_REG 0 CACHE BOOL "Register the application host-stream output boundary")
+# With an external dynamic service between the host streams and the application
+# regions, the service decides which region receives host data and which
+# region's output a host write carries. Per-vFPGA credits in the application
+# wrappers would then hold data for regions that issued no request.
+set(EN_USER_HOST_FORWARD 0 CACHE BOOL "Forward application host streams without per-vFPGA credits; the external dynamic service owns host flow control")
 set(EN_DEBUG_RESET_COPIES 0 CACHE BOOL "Export independent same-cycle Versal debug reset outputs")
 set(EN_APP_RESET_COPIES 0 CACHE BOOL "Export independent same-cycle Versal application reset outputs")
 
@@ -940,6 +945,11 @@ macro(_validate_external_dynamic_service)
         endif()
     endif()
 
+    if(EN_USER_HOST_FORWARD AND
+       (NOT EN_EXTERNAL_DYNAMIC_SERVICE OR NOT EN_STRM OR NOT N_STRM_AXI EQUAL 1))
+        message(FATAL_ERROR "EN_USER_HOST_FORWARD requires an external dynamic service, EN_STRM=1 and N_STRM_AXI=1")
+    endif()
+
     if(EN_EXTERNAL_DYNAMIC_SERVICE)
         if(NOT EN_STRM)
             message(FATAL_ERROR "External dynamic services require EN_STRM=1")
@@ -1676,6 +1686,10 @@ macro(validation_checks_hw)
         # Application implementation resources belong to the current build,
         # not to the historical shell-export recipe.
         set(_application_comp_cores "${COMP_CORES}")
+        # The application wrapper is part of the application partition, so an
+        # application may forward host streams even if its shell export
+        # predates the option; an export that forwards cannot be overridden.
+        set(_application_user_host_forward "${EN_USER_HOST_FORWARD}")
 
         set(COPROCESSOR_REQUESTED_PORTS ${N_COPROCESSOR_PORTS})
         set(COPROCESSOR_REQUESTED_INTERFACE_VERSION ${COPROCESSOR_INTERFACE_VERSION})
@@ -1705,6 +1719,7 @@ macro(validation_checks_hw)
         set(COPROCESSOR_PROVIDER_DESCRIPTORS "")
         # Missing flags in older exports describe the default application interface.
         set(EN_USER_HOST_OUTPUT_REG 0)
+        set(EN_USER_HOST_FORWARD 0)
         set(EN_DEBUG_RESET_COPIES 0)
         set(EN_APP_RESET_COPIES 0)
         set(EN_P2P 0)
@@ -1739,6 +1754,9 @@ macro(validation_checks_hw)
         endif()
         _validate_packetization_sizes()
         set(COMP_CORES "${_application_comp_cores}")
+        if(_application_user_host_forward)
+            set(EN_USER_HOST_FORWARD 1)
+        endif()
 
         if(COPROCESSOR_REQUESTED_PORTS GREATER 0 AND NOT COPROCESSOR_INTERFACE_PRESENT EQUAL 1)
             message(FATAL_ERROR "Application requires logical co-processor ports, but the shell exports no complete co-processor contract")
@@ -1774,6 +1792,11 @@ macro(validation_checks_hw)
         set(EN_USER_HOST_OUTPUT_REG 1)
     else()
         set(EN_USER_HOST_OUTPUT_REG 0)
+    endif()
+    if(EN_USER_HOST_FORWARD)
+        set(EN_USER_HOST_FORWARD 1)
+    else()
+        set(EN_USER_HOST_FORWARD 0)
     endif()
 
     if(EN_DEBUG_RESET_COPIES)

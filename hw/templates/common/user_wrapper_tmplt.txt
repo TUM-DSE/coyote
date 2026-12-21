@@ -1041,6 +1041,11 @@ module design_user_wrapper_{{ c_reg }} (
     //
     // Local credits
     // 
+    // With en_user_host_forward a resident dynamic service owns host-stream
+    // flow control: host requests are still queued and split at PMTU_HOST,
+    // but the streams pass without per-vFPGA credits.
+{% set host_rd_module = 'local_forward_host_rd' if cnfg.en_user_host_forward else 'local_credits_host_rd' %}
+{% set host_wr_module = 'local_forward_host_wr' if cnfg.en_user_host_forward else 'local_credits_host_wr' %}
     metaIntf #(.STYPE(req_t)) local_sq_rd_host (.*);
     metaIntf #(.STYPE(req_t)) local_sq_rd_card (.*);
     metaIntf #(.STYPE(req_t)) local_sq_wr_host (.*);
@@ -1073,7 +1078,7 @@ module design_user_wrapper_{{ c_reg }} (
         .aresetn(aresetn_user)
     );
 
-    local_credits_host_rd #(
+    {{ host_rd_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_rd (
         .aclk(aclk),
@@ -1084,7 +1089,7 @@ module design_user_wrapper_{{ c_reg }} (
         .m_axis(axis_host_recv_int)
     );
 
-    local_credits_host_wr #(
+    {{ host_wr_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_wr (
         .aclk(aclk),
@@ -1137,7 +1142,7 @@ module design_user_wrapper_{{ c_reg }} (
     `META_ASSIGN(local_sq_rd, local_sq_rd_host)
     `META_ASSIGN(local_sq_wr, local_sq_wr_host)
 
-    local_credits_host_rd #(
+    {{ host_rd_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_rd (
         .aclk(aclk),
@@ -1148,7 +1153,7 @@ module design_user_wrapper_{{ c_reg }} (
         .m_axis(axis_host_recv_int)
     );
 
-    local_credits_host_wr #(
+    {{ host_wr_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_wr (
         .aclk(aclk),
