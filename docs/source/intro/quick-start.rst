@@ -414,6 +414,19 @@ module in the host-stream integration simulation. This optional simulation mode
 currently supports one region and one host stream; the aggregate interface has
 no routed ``tid`` sideband.
 
+Each vFPGA wrapper normally applies per-vFPGA host credits: it passes host data
+to its application only for its own read requests and passes application output
+only for its own write requests. A service that moves host traffic between
+regions (for example, data read through vFPGA 0 and processed in region 2)
+breaks that pairing, and the credits then hold the data of every region that
+issued no matching request. Set ``EN_USER_HOST_FORWARD=1`` so that application
+wrappers forward their host streams without credits; host requests are still
+queued and split at ``PMTU_HOST``. The service must then provide flow control.
+The option requires an external dynamic service and ``N_STRM_AXI=1``. It only
+changes logic inside the application partition, so the setting is exported with
+the shell, and an application may also enable it against a shell exported
+without it. ``tid`` on the application's host input is zero.
+
 Simulating vFPGAs
 -----------------------
 A more comprehensive documentation for the simulation environment can be found at ``sim/README.md``.
