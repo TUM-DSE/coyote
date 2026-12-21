@@ -55,6 +55,12 @@ set(BUILD_STATIC 0 CACHE STRING "Static build flow: static + shell")
 # Recommended for most users, since it's much faster than BUILD_STATIC and the shell is the configurable part of Coyote
 set(BUILD_SHELL 1 CACHE STRING "Build shell, linking against existing design check-point")
 
+# With BUILD_STATIC=1, black-box the shell after routing and write the locked
+# static checkpoint (static_routed_locked.dcp) for later shell builds. A static
+# build used only for its own bitstream can skip this with STATIC_LOCK=0; the
+# bitstream always comes from shell_routed.dcp.
+set(STATIC_LOCK 1 CACHE STRING "Write the locked static checkpoint in static builds")
+
 # Build the user logic (vFPGA) and link it against an existing shell 
 set(BUILD_APP 0 CACHE STRING "Build app portion of the design (on top of existing shell config)")
 
@@ -2117,7 +2123,7 @@ macro(gen_dep_lists)
     set(DEP_DCP_COMP_COMPLETION "")
     if((BUILD_SHELL OR BUILD_STATIC) AND NOT (EN_PR AND FPGA_ARCH STREQUAL "versal"))
         set(DEP_DCP_COMP_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/shell_route_complete)
-        if(BUILD_STATIC)
+        if(BUILD_STATIC AND STATIC_LOCK)
             list(APPEND DEP_DCP_LIST_COMP ${CMAKE_BINARY_DIR}/checkpoints/static_routed_locked.dcp)
         endif()
     endif()

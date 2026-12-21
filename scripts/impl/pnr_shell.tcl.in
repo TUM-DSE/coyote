@@ -190,7 +190,7 @@ write_checkpoint -force "$dcp_dir/shell_routed.dcp"
 ########################################################################################################
 # LOCK & SUBDIVIDE DESIGN
 ########################################################################################################
-if {$cfg(build_static) eq 1} {
+if {$cfg(build_static) eq 1 && $cfg(static_lock) eq 1} {
     update_design -cell inst_shell -black_box
     lock_design -level routing
     write_checkpoint -force "$dcp_dir/static_routed_locked.dcp"
