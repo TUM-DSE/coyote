@@ -120,6 +120,25 @@ module mmu_top #(
 );
 
 //
+// Local resets
+//
+
+// The incoming reset drives every register of all region MMUs and
+// controllers. Each region MMU, each region controller and the shared
+// arbiters take their own registered copy (2 cycles) so that the copies sit
+// next to their loads.
+logic [N_REGIONS-1:0] mmu_aresetn;
+logic [N_REGIONS-1:0] cnfg_aresetn;
+logic shared_aresetn;
+
+for(genvar i = 0; i < N_REGIONS; i++) begin : region_reset
+    reset_pipe #(.N_STAGES(2)) inst_mmu_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(mmu_aresetn[i]));
+    reset_pipe #(.N_STAGES(2)) inst_cnfg_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(cnfg_aresetn[i]));
+end
+
+reset_pipe #(.N_STAGES(2)) inst_shared_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(shared_aresetn));
+
+//
 // MMU
 //
 
@@ -159,7 +178,7 @@ for(genvar i = 0; i < N_REGIONS; i++) begin
         .ID_REG(i)
     ) inst_mmu_region (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(mmu_aresetn[i]),
         .s_axi_ctrl_sTlb(s_axi_ctrl_sTlb[i]), // 
         .s_axi_ctrl_lTlb(s_axi_ctrl_lTlb[i]), //
         .s_bpss_rd_sq(s_bpss_rd_sq[i]), // 
@@ -193,14 +212,14 @@ end
 
 // Arbitration
 `ifdef EN_STRM
-    mmu_arbiter inst_hdma_arb_rd (.aclk(aclk), .aresetn(aresetn), .s_req(rd_HDMA_arb), .m_req(m_rd_HDMA_host), .m_mux(m_mux_host_rd));
-    mmu_arbiter inst_hdma_arb_wr (.aclk(aclk), .aresetn(aresetn), .s_req(wr_HDMA_arb), .m_req(m_wr_HDMA_host), .m_mux(m_mux_host_wr));
+    mmu_arbiter inst_hdma_arb_rd (.aclk(aclk), .aresetn(shared_aresetn), .s_req(rd_HDMA_arb), .m_req(m_rd_HDMA_host), .m_mux(m_mux_host_rd));
+    mmu_arbiter inst_hdma_arb_wr (.aclk(aclk), .aresetn(shared_aresetn), .s_req(wr_HDMA_arb), .m_req(m_wr_HDMA_host), .m_mux(m_mux_host_wr));
 `endif
 
 `ifdef EN_MEM
     for(genvar i = 0; i < N_CARD_AXI * N_REGIONS; i++) begin
-        mmu_assign inst_ddma_assign_rd (.aclk(aclk), .aresetn(aresetn), .s_req(rd_DDMA_assign[i]), .m_req(m_rd_CDMA_card[i]), .m_fwd_last(m_rd_fwd_last_card[i]));
-        mmu_assign inst_ddma_assign_wr (.aclk(aclk), .aresetn(aresetn), .s_req(wr_DDMA_assign[i]), .m_req(m_wr_CDMA_card[i]), .m_fwd_last(wr_fwd_last_card[i]));
+        mmu_assign inst_ddma_assign_rd (.aclk(aclk), .aresetn(shared_aresetn), .s_req(rd_DDMA_assign[i]), .m_req(m_rd_CDMA_card[i]), .m_fwd_last(m_rd_fwd_last_card[i]));
+        mmu_assign inst_ddma_assign_wr (.aclk(aclk), .aresetn(shared_aresetn), .s_req(wr_DDMA_assign[i]), .m_req(m_wr_CDMA_card[i]), .m_fwd_last(wr_fwd_last_card[i]));
 
         assign wr_fwd_last_card[i].ready = 1'b1; // We don't need the last forwarding for the write path
     end
@@ -244,7 +263,7 @@ for(genvar i = 0; i < N_REGIONS; i++) begin
         cnfg_slave #(.ID_REG(i)) inst_cnfg_slave (
     `endif
             .aclk(aclk),
-            .aresetn(aresetn),
+            .aresetn(cnfg_aresetn[i]),
     `ifdef EN_AVX
             .s_axim_ctrl(s_axim_ctrl_cnfg[i]),
     `else
@@ -301,28 +320,28 @@ end
 
 // Arbitration
 `ifdef EN_MEM
-    mmu_arbiter_isr #(.RDWR(0)) inst_card_offload_arb (.aclk(aclk), .aresetn(aresetn), .s_req(dma_offload), .m_req_host(m_rd_HDMA_mig), .m_req_card(m_wr_CDMA_mig));
-    mmu_arbiter_isr #(.RDWR(1)) inst_card_sync_arb    (.aclk(aclk), .aresetn(aresetn), .s_req(dma_sync),    .m_req_host(m_wr_HDMA_mig), .m_req_card(m_rd_CDMA_mig));
+    mmu_arbiter_isr #(.RDWR(0)) inst_card_offload_arb (.aclk(aclk), .aresetn(shared_aresetn), .s_req(dma_offload), .m_req_host(m_rd_HDMA_mig), .m_req_card(m_wr_CDMA_mig));
+    mmu_arbiter_isr #(.RDWR(1)) inst_card_sync_arb    (.aclk(aclk), .aresetn(shared_aresetn), .s_req(dma_sync),    .m_req_host(m_wr_HDMA_mig), .m_req_card(m_rd_CDMA_mig));
 `endif
 
 `ifdef EN_NET
-    meta_arbiter #(.DATA_BITS(ARP_LUP_REQ_BITS)) inst_arp_arb (.aclk(aclk), .aresetn(aresetn), .s_meta(arp_lookup_request), .m_meta(m_arp_lookup_request));
+    meta_arbiter #(.DATA_BITS(ARP_LUP_REQ_BITS)) inst_arp_arb (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(arp_lookup_request), .m_meta(m_arp_lookup_request));
 `endif
 
 `ifdef EN_RDMA
-    meta_arbiter #(.DATA_BITS($bits(rdma_qp_ctx_t)))  inst_rdma_qp_arb   (.aclk(aclk), .aresetn(aresetn), .s_meta(rdma_qp_interface), .m_meta(m_rdma_qp_interface));
-    meta_arbiter #(.DATA_BITS($bits(rdma_qp_conn_t))) inst_rdma_conn_arb (.aclk(aclk), .aresetn(aresetn), .s_meta(rdma_conn_interface), .m_meta(m_rdma_conn_interface));
+    meta_arbiter #(.DATA_BITS($bits(rdma_qp_ctx_t)))  inst_rdma_qp_arb   (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(rdma_qp_interface), .m_meta(m_rdma_qp_interface));
+    meta_arbiter #(.DATA_BITS($bits(rdma_qp_conn_t))) inst_rdma_conn_arb (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(rdma_conn_interface), .m_meta(m_rdma_conn_interface));
 `endif
 
 `ifdef EN_TCP
-    meta_arbiter #(.DATA_BITS($bits(tcp_listen_req_r_t))) inst_tcp_listen_req (.aclk(aclk), .aresetn(aresetn), .s_meta(open_port_cmd), .m_meta(m_open_port_cmd));
-    meta_dest_mux #(.DATA_BITS($bits(tcp_listen_rsp_r_t))) inst_tcp_listen_req (.aclk(aclk), .aresetn(aresetn), .s_meta(s_open_port_sts), .m_meta(open_port_sts));
-    meta_arbiter #(.DATA_BITS($bits(tcp_open_req_r_t)))   inst_tcp_listen_req (.aclk(aclk), .aresetn(aresetn), .s_meta(open_conn_cmd), .m_meta(m_open_conn_cmd));
-    meta_dest_mux #(.DATA_BITS($bits(tcp_open_rsp_r_t)))  inst_tcp_listen_req (.aclk(aclk), .aresetn(aresetn), .s_meta(s_open_conn_sts), .m_meta(open_conn_sts));
+    meta_arbiter #(.DATA_BITS($bits(tcp_listen_req_r_t))) inst_tcp_listen_req (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(open_port_cmd), .m_meta(m_open_port_cmd));
+    meta_dest_mux #(.DATA_BITS($bits(tcp_listen_rsp_r_t))) inst_tcp_listen_req (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(s_open_port_sts), .m_meta(open_port_sts));
+    meta_arbiter #(.DATA_BITS($bits(tcp_open_req_r_t)))   inst_tcp_listen_req (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(open_conn_cmd), .m_meta(m_open_conn_cmd));
+    meta_dest_mux #(.DATA_BITS($bits(tcp_open_rsp_r_t)))  inst_tcp_listen_req (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(s_open_conn_sts), .m_meta(open_conn_sts));
 `endif
 
 `ifdef EN_WB
-    meta_arbiter #(.DATA_BITS($bits(wback_t))) inst_meta_arb (.aclk(aclk), .aresetn(aresetn), .s_meta(wback), .m_meta(m_wback));
+    meta_arbiter #(.DATA_BITS($bits(wback_t))) inst_meta_arb (.aclk(aclk), .aresetn(shared_aresetn), .s_meta(wback), .m_meta(m_wback));
 `endif
 
 
