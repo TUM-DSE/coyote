@@ -55,6 +55,99 @@ if {[v80_plm_quiet]} {
     set_param hsi.retainPlmAppDir 1
 }
 
+# Versal full-image assembly. Stage the processing-system firmware the
+# configuration enables, then build cyt_top.pdi from the cyt_top.bif that
+# write_device_image left behind. Static builds and application-PR shell
+# builds share this, so a PR shell carries the same A72/R5 images as a static
+# build with the same CIPS configuration.
+#
+# Which R5-0 image (AMC firmware, the co-processor provider, or none) and
+# whether an A72-0 image is present (EN_APU) are independent: the APU boots or
+# not independently of which R5 firmware the build uses. Both ride the
+# AVED-style two-step combine (base PDI, then a delayed-handoff subsystem
+# image). Injecting inline instead fails: PLM 0x347 (no subsystem binding) or
+# 0x33C/0x801 (bound but handed off too early). See fix_bif.py and AVED
+# fpt/pdi_combine.bif.
+proc v80_stage_subsystem_firmware {bit_dir build_dir root_dir} {
+    upvar #0 cfg cfg
+    upvar #0 clr_flow clr_flow
+    # AMC firmware integration (V80 + EN_AMC=1): emit XSA from the current
+    # routed checkpoint so AMC's build flow can generate its BSP from the
+    # hardware platform, then build amc.elf and stage it where fix_bif.py
+    # will pick it up.
+    if {$cfg(en_amc) eq 1} {
+        puts "[color $clr_flow "** Exporting hardware platform (XSA) for AMC firmware build ..."]"
+        write_hw_platform -fixed -force -file "$bit_dir/cyt_top.xsa"
+
+        file mkdir "$bit_dir/static_files"
+        puts "[color $clr_flow "** Building AMC firmware (amc.elf) ..."]"
+        exec env CYT_DIR=$root_dir bash \
+            "$build_dir/build_amc.sh" \
+            "$bit_dir/cyt_top.xsa" \
+            "$bit_dir/static_files/amc.elf" \
+            >@ stdout 2>@ stderr
+    }
+
+    # APU firmware (V80 + EN_APU=1): bare-metal A72-0 image, staged next
+    # to amc.elf for the combine step. Unlike the AMC it needs no
+    # XSA/BSP -- it is freestanding and links against nothing.
+    if {$cfg(en_apu) eq 1} {
+        file mkdir "$bit_dir/static_files"
+        puts "[color $clr_flow "** Building APU firmware (apu.elf) ..."]"
+        # Build straight into the bitstream directory: the source tree may be
+        # read-only (e.g. a Nix store path).
+        exec bash "$root_dir/fw/apu_v80/build.sh" "$bit_dir/static_files/apu.elf" \
+            >@ stdout 2>@ stderr
+    }
+
+    # R5 co-processor provider firmware (V80 + EN_V80_R5_PROVIDER=1):
+    # freestanding bare-metal R5-0 image, staged for the combine step.
+    # No XSA/BSP needed (MMIO-only). Mutually exclusive with EN_AMC.
+    if {$cfg(en_v80_r5_provider) eq 1} {
+        file mkdir "$bit_dir/static_files"
+        puts "[color $clr_flow "** Building R5 provider firmware (r5_provider.elf) ..."]"
+        exec bash "$root_dir/fw/r5_provider_v80/build_r5_provider.sh" \
+            "$bit_dir/static_files/r5_provider.elf" >@ stdout 2>@ stderr
+    }
+}
+
+proc v80_assemble_device_image {bit_dir build_dir root_dir} {
+    upvar #0 cfg cfg
+    v80_stage_subsystem_firmware $bit_dir $build_dir $root_dir
+
+    # On Versal devices, partial reconfiguration can be done through PCIe/QDMA
+    # However, to do so, boot_device must be set to PCIe in the BIF file
+    # As of 2025.1, it's not possible to configure the boot_device to PCIe directly through Vivado TCL commands
+    # Therefore, a utility script 'fix_bif.py' is provided to modify the BIF file accordingly
+    # Once the modified BIF file is created, bootgen is used to generate the "new" PDI
+    exec rm "$bit_dir/cyt_top.pdi"
+    # Prepare the base BIF (adds boot_device { pcie } for PCIe boot).
+    exec python fix_bif.py "$bit_dir/cyt_top.bif"
+    v80_plm_rebuild $bit_dir $root_dir
+
+    set _r5_elf ""
+    if {$cfg(en_amc) eq 1} {
+        set _r5_elf "bitstreams/static_files/amc.elf"
+    } elseif {$cfg(en_v80_r5_provider) eq 1} {
+        set _r5_elf "bitstreams/static_files/r5_provider.elf"
+    }
+    set _apu_elf ""
+    if {$cfg(en_apu) eq 1} {
+        set _apu_elf "bitstreams/static_files/apu.elf"
+    }
+
+    if {$_r5_elf ne "" || $_apu_elf ne ""} {
+        exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top_base.pdi"
+        set _combine_args [list "$bit_dir/cyt_top_combine.bif" "bitstreams/cyt_top_base.pdi"]
+        lappend _combine_args [expr {$_r5_elf ne "" ? $_r5_elf : "-"}]
+        if {$_apu_elf ne ""} { lappend _combine_args $_apu_elf }
+        exec python fix_bif.py --combine {*}$_combine_args
+        exec bootgen -arch versal -image "$bit_dir/cyt_top_combine.bif" -w -o "$bit_dir/cyt_top.pdi"
+    } else {
+        exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top.pdi"
+    }
+}
+
 ########################################################################################################
 # GENERATE BITSTREAMS
 ########################################################################################################
@@ -74,86 +167,7 @@ if {$cfg(en_pr) eq 0} {
             write_device_image -force -no_partial_pdifile "$bit_dir/cyt_top.pdi"
             write_debug_probes -force -no_partial_ltxfile "$bit_dir/cyt_top.ltx"
 
-            # AMC firmware integration (V80 + EN_AMC=1): emit XSA from the current
-            # routed checkpoint so AMC's build flow can generate its BSP from the
-            # hardware platform, then build amc.elf and stage it where fix_bif.py
-            # will pick it up.
-            if {$cfg(en_amc) eq 1} {
-                puts "[color $clr_flow "** Exporting hardware platform (XSA) for AMC firmware build ..."]"
-                write_hw_platform -fixed -force -file "$bit_dir/cyt_top.xsa"
-
-                file mkdir "$bit_dir/static_files"
-                puts "[color $clr_flow "** Building AMC firmware (amc.elf) ..."]"
-                exec env CYT_DIR=$root_dir bash \
-                    "$build_dir/build_amc.sh" \
-                    "$bit_dir/cyt_top.xsa" \
-                    "$bit_dir/static_files/amc.elf" \
-                    >@ stdout 2>@ stderr
-            }
-
-            # APU firmware (V80 + EN_APU=1): bare-metal A72-0 image, staged next
-            # to amc.elf for the combine step below. Unlike the AMC it needs no
-            # XSA/BSP -- it is freestanding and links against nothing.
-            if {$cfg(en_apu) eq 1} {
-                file mkdir "$bit_dir/static_files"
-                puts "[color $clr_flow "** Building APU firmware (apu.elf) ..."]"
-                # Build straight into the bitstream directory: the source tree may be
-                # read-only (e.g. a Nix store path).
-                exec bash "$root_dir/fw/apu_v80/build.sh" "$bit_dir/static_files/apu.elf" \
-                    >@ stdout 2>@ stderr
-            }
-
-            # R5 co-processor provider firmware (V80 + EN_V80_R5_PROVIDER=1):
-            # freestanding bare-metal R5-0 image, staged for the combine step.
-            # No XSA/BSP needed (MMIO-only). Mutually exclusive with EN_AMC.
-            if {$cfg(en_v80_r5_provider) eq 1} {
-                file mkdir "$bit_dir/static_files"
-                puts "[color $clr_flow "** Building R5 provider firmware (r5_provider.elf) ..."]"
-                exec bash "$root_dir/fw/r5_provider_v80/build_r5_provider.sh" \
-                    "$bit_dir/static_files/r5_provider.elf" >@ stdout 2>@ stderr
-            }
-
-            # On Versal devices, partial reconfiguration can be done through PCIe/QDMA
-            # However, to do so, boot_device must be set to PCIe in the BIF file
-            # As of 2025.1, it's not possible to configure the boot_device to PCIe directly through Vivado TCL commands
-            # Therefore, a utility script 'fix_bif.py' is provided to modify the BIF file accordingly
-            # Once the modified BIF file is created, bootgen is used to generate the "new" PDI
-            exec rm "$bit_dir/cyt_top.pdi"
-            # Prepare the base BIF (adds boot_device { pcie } for PCIe boot).
-            exec python fix_bif.py "$bit_dir/cyt_top.bif"
-            v80_plm_rebuild $bit_dir $root_dir
-
-            # PDI assembly. Two orthogonal questions:
-            #   which R5-0 image (AMC firmware, the co-processor provider, or none)
-            #   and whether an A72-0 image is present (EN_APU).
-            # They must not be nested: the APU boots or not independently of which
-            # R5 firmware the example happens to use.
-            #
-            # Both ride the AVED-style two-step combine (base PDI, then a delayed-
-            # handoff subsystem image). Injecting inline instead fails: PLM 0x347
-            # (no subsystem binding) or 0x33C/0x801 (bound but handed off too
-            # early). See fix_bif.py and AVED fpt/pdi_combine.bif.
-            set _r5_elf ""
-            if {$cfg(en_amc) eq 1} {
-                set _r5_elf "bitstreams/static_files/amc.elf"
-            } elseif {$cfg(en_v80_r5_provider) eq 1} {
-                set _r5_elf "bitstreams/static_files/r5_provider.elf"
-            }
-            set _apu_elf ""
-            if {$cfg(en_apu) eq 1} {
-                set _apu_elf "bitstreams/static_files/apu.elf"
-            }
-
-            if {$_r5_elf ne "" || $_apu_elf ne ""} {
-                exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top_base.pdi"
-                set _combine_args [list "$bit_dir/cyt_top_combine.bif" "bitstreams/cyt_top_base.pdi"]
-                lappend _combine_args [expr {$_r5_elf ne "" ? $_r5_elf : "-"}]
-                if {$_apu_elf ne ""} { lappend _combine_args $_apu_elf }
-                exec python fix_bif.py --combine {*}$_combine_args
-                exec bootgen -arch versal -image "$bit_dir/cyt_top_combine.bif" -w -o "$bit_dir/cyt_top.pdi"
-            } else {
-                exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top.pdi"
-            }
+            v80_assemble_device_image $bit_dir $build_dir $root_dir
         } else {
             puts "ERROR: Unsupported FPGA architecture: $cfg(fpga_arch)"
             exit 1
@@ -246,11 +260,17 @@ if {$cfg(en_pr) eq 0} {
             write_device_image -force -no_partial_pdifile "$bit_dir/cyt_top.pdi"
             write_debug_probes -force -no_partial_ltxfile "$bit_dir/cyt_top.ltx"
 
-            # Add boot_device property and regenerate bitstream
-            exec rm "$bit_dir/cyt_top.pdi"
-            exec python fix_bif.py "$bit_dir/cyt_top.bif"
-            v80_plm_rebuild $bit_dir $root_dir
-            exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top.pdi"
+            # The static is re-implemented with this shell, so the full image
+            # carries the same A72 image as a static build. Without the APU the
+            # image is assembled exactly as before.
+            if {[info exists cfg(en_apu)] && $cfg(en_apu) eq 1} {
+                v80_assemble_device_image $bit_dir $build_dir $root_dir
+            } else {
+                exec rm "$bit_dir/cyt_top.pdi"
+                exec python fix_bif.py "$bit_dir/cyt_top.bif"
+                v80_plm_rebuild $bit_dir $root_dir
+                exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top.pdi"
+            }
         } else {
             puts "ERROR: Unsupported FPGA architecture: $cfg(fpga_arch)"
             exit 1
