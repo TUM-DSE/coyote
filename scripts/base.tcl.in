@@ -66,6 +66,7 @@ set cfg(hclk_p)                 ${HCLK_P}
 set cfg(sclk_p)                 ${SCLK_P}
 set cfg(hls_clk_u)              ${HLS_CLOCK_UNCERTAINTY}
 set cfg(build_static)           ${BUILD_STATIC}
+set cfg(static_lock)            ${STATIC_LOCK}
 set cfg(build_shell)            ${BUILD_SHELL}
 set cfg(build_app)              ${BUILD_APP}
 set cfg(validate_region_layout) ${VALIDATE_REGION_LAYOUT}
@@ -113,6 +114,7 @@ set cfg(en_aurora_1)            ${EN_AURORA_1}
 set cfg(n_aurora_axi)           ${N_AURORA_AXI}
 set cfg(en_amc)                 ${EN_AMC}
 set cfg(en_apu)                 ${EN_APU}
+set cfg(v80_plm_uart_log)       ${V80_PLM_UART_LOG}
 set cfg(aved_iprepo)            "${AVED_IPREPO_PATH}"
 set cfg(pmtu)                   ${PMTU_HOST}
 set cfg(pmtu_host)              ${PMTU_HOST}
@@ -257,7 +259,9 @@ proc add_dynamic_impl_constraints {} {
     set selected {}
     foreach xdc [lsort [glob -nocomplain "$hw_dir/constraints/$cnfg(fdev)/dynamic/impl/*.xdc"]] {
         set name [file tail $xdc]
-        if {$cnfg(en_dcard) eq 0 && [string match "*ddr*" $name]} { continue }
+        # The V80 static owns its DDR4 controller when the AMC or the A72 is enabled.
+        set static_ddr4 [expr {$cnfg(fdev) eq "v80" && ([info exists cnfg(en_amc)] && $cnfg(en_amc) eq 1 || [info exists cnfg(en_apu)] && $cnfg(en_apu) eq 1)}]
+        if {$cnfg(en_dcard) eq 0 && !$static_ddr4 && [string match "*ddr*" $name]} { continue }
         if {$cnfg(en_hcard) eq 0 && [string match "*hbm*" $name]} { continue }
         if {$cnfg(en_net_0) eq 0 && [string match "*net_0*" $name]} { continue }
         if {$cnfg(en_net_1) eq 0 && [string match "*net_1*" $name]} { continue }

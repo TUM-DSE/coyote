@@ -4,6 +4,10 @@
     sudo python3 fw/apu_v80/a3/boot_a3.py [--bdf 0000:81:00.0] [--tty /dev/ttyUSB2] [--selftest]
     sudo python3 fw/apu_v80/a3/boot_a3.py --selftest-only      # checks against an already-booted shell
 
+Emulation: --ddr-file replaces the BAR4 DDR window with a file that backs the board's DDR from
+address 0 (e.g. QEMU's memory-backend-file), --tty may be a pty, and --vfpga-file/--vfpga-offset/
+--vfpga-a72-addr move the vFPGA register check to a mock region.
+
 Needs the A2 PDI (cyt_top_a2) programmed and U-Boot sitting at its `Versal>` prompt.
 
 Host path: the raw BAR4 sysfs resource at +0x0C000000, which is the 64 MB window onto DDR 0x0.
@@ -97,24 +101,46 @@ def pci_check(bdf):
     return f"{dev}/resource4"
 
 
+def open_window(args):
+    """Map the host's 64 MB window onto DDR 0x0: BAR4+WIN_OFFS, or the emulated DDR file."""
+    if args.ddr_file:
+        fd = os.open(args.ddr_file, os.O_RDWR)
+        return mmap.mmap(fd, WIN_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0)
+    fd = os.open(args.res, os.O_RDWR | os.O_SYNC)
+    return mmap.mmap(fd, WIN_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=WIN_OFFS)
+
+
+def vfpga_target(args):
+    """(file, offset, A72 address) of the vFPGA 0 axi_ctrl registers."""
+    return (args.vfpga_file or args.res, args.vfpga_offset, args.vfpga_a72_addr)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bdf", default="0000:81:00.0")
     ap.add_argument("--tty", default="/dev/ttyUSB2")
     ap.add_argument("--build", default=os.path.join(HERE, "build"))
+    ap.add_argument("--log", help="console log (default: <build>/console.log)")
+    ap.add_argument("--ddr-file", help="file backing DDR from 0x0, used instead of the PCIe BAR4 window")
+    ap.add_argument("--vfpga-file", help="file holding the host view of the vFPGA registers (default: BAR4)")
+    ap.add_argument("--vfpga-offset", type=lambda v: int(v, 0), default=VFPGA_USER_BAR4,
+                    help="offset of vFPGA 0 axi_ctrl in the host view")
+    ap.add_argument("--vfpga-a72-addr", type=lambda v: int(v, 0), default=VFPGA_USER_A72,
+                    help="A72 physical address of vFPGA 0 axi_ctrl")
     ap.add_argument("--selftest", action="store_true", help="shared-DDR and vFPGA checks after boot")
     ap.add_argument("--selftest-only", action="store_true", help="run the checks against a running shell")
     ap.add_argument("--mailbox", type=int, default=0, metavar="N",
                     help="drive N host<->A72 shared-DDR mailbox exchanges against `a72_vfpga mbox`")
     args = ap.parse_args()
 
+    log_path = args.log or os.path.join(args.build, "console.log")
+
     if args.selftest_only:
-        res = pci_check(args.bdf)
-        con = Console(args.tty, open(os.path.join(args.build, "console.log"), "ab"))
+        args.res = None if args.ddr_file else pci_check(args.bdf)
+        con = Console(args.tty, open(log_path, "ab"))
         con.cmd("", SHELL_PROMPT, echo=False)
-        fd = os.open(res, os.O_RDWR | os.O_SYNC)
-        win = mmap.mmap(fd, WIN_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=WIN_OFFS)
-        ok = selftest(con, win, res)
+        win = open_window(args)
+        ok = selftest(con, win, vfpga_target(args))
         if args.mailbox:
             ok = host_mailbox(con, win, args.mailbox) and ok
         sys.exit(0 if ok else 1)
@@ -132,8 +158,8 @@ def main():
     if rd_addr + len(rd) > WIN_SIZE:
         sys.exit("initramfs does not fit in the 64 MB host window")
 
-    res = pci_check(args.bdf)
-    log = open(os.path.join(args.build, "console.log"), "ab")
+    args.res = None if args.ddr_file else pci_check(args.bdf)
+    log = open(log_path, "ab")
     con = Console(args.tty, log)
 
     con.send("")
@@ -143,8 +169,7 @@ def main():
         sys.exit("no U-Boot `Versal>` prompt on the console -- program cyt_top_a2 first")
     con.cmd("dcache off", UBOOT_PROMPT)
 
-    fd = os.open(res, os.O_RDWR | os.O_SYNC)
-    win = mmap.mmap(fd, WIN_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=WIN_OFFS)
+    win = open_window(args)
     t0 = time.time()
     for name, addr, data in layout:
         win[addr:addr + len(data)] = data
@@ -174,7 +199,7 @@ def main():
 
     ok = True
     if args.selftest:
-        ok = selftest(con, win, res)
+        ok = selftest(con, win, vfpga_target(args))
     if args.mailbox:
         ok = host_mailbox(con, win, args.mailbox) and ok
     if not ok:
@@ -188,7 +213,7 @@ def devmem_read(con, addr):
     return int(m.group(1), 16) if m else None
 
 
-def selftest(con, win, res):
+def selftest(con, win, vfpga):
     host_tok, a72_tok = 0xC0DEF00D, 0xA72B00B5
     struct.pack_into("<II", win, SHARED_TEST, host_tok, 0)
     seen = devmem_read(con, SHARED_TEST)
@@ -198,18 +223,19 @@ def selftest(con, win, res):
     print(f"[host] shared DDR {SHARED_TEST:#x}: host->Linux {'PASS' if ok1 else 'FAIL'}, "
           f"Linux->host {'PASS' if ok2 else 'FAIL'} (host read {got:#010x})")
 
-    fd = os.open(res, os.O_RDONLY | os.O_SYNC)
-    reg = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ, offset=VFPGA_USER_BAR4)
+    vfile, voffs, va72 = vfpga
+    fd = os.open(vfile, os.O_RDONLY | os.O_SYNC)
+    reg = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ, offset=voffs)
     offs = (0x0, 0x8, 0x10, 0x18, 0x20)
     host = [struct.unpack_from("<I", reg, o)[0] for o in offs]
     if host[0] != R5VP_MAGIC:   # never touch the A72 side if the host cannot see the vFPGA either:
         print(f"[host] vFPGA: host reads {host[0]:#010x}, not R5VP -- skipping the A72 read")
         return False            # a failed M_AXI_FPD read would SError and kill Linux
-    a72 = [devmem_read(con, VFPGA_USER_A72 + o) for o in offs]
+    a72 = [devmem_read(con, va72 + o) for o in offs]
     fmt = lambda vs: " ".join(f"{v:08x}" if v is not None else "????????" for v in vs)
     ok3 = a72 == host
-    print(f"[host] vFPGA axi_ctrl: host BAR4+{VFPGA_USER_BAR4:#x} [{fmt(host)}]")
-    print(f"[host]                 A72  {VFPGA_USER_A72:#x} [{fmt(a72)}]  {'PASS' if ok3 else 'FAIL'}")
+    print(f"[host] vFPGA axi_ctrl: host {os.path.basename(vfile)}+{voffs:#x} [{fmt(host)}]")
+    print(f"[host]                 A72  {va72:#x} [{fmt(a72)}]  {'PASS' if ok3 else 'FAIL'}")
     return ok1 and ok2 and ok3
 
 

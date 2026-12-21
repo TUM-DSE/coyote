@@ -20,6 +20,7 @@ array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} en_shell_pbl
 set dcp_dir {{{work}}}
 set rprt_dir {{{work}/reports}}
 set hw_dir hardware
+set root_dir {{{root}}}
 set part test_part
 set bit_dir {{{work}/bitstreams}}
 set clr_error red
@@ -31,7 +32,7 @@ proc get_files {{args}} {{return $args}}
 proc get_filesets {{args}} {{return $args}}
 proc get_msg_config {{args}} {{return 0}}
 proc add_dynamic_impl_constraints {{}} {{puts "CALL add_dynamic_impl_constraints"}}
-foreach cmd {{create_project add_files set_property link_design write_checkpoint close_project open_checkpoint update_design lock_design pr_recombine write_device_image write_debug_probes exec}} {{
+foreach cmd {{create_project add_files set_property link_design write_checkpoint close_project open_checkpoint update_design lock_design pr_recombine write_device_image write_debug_probes set_param exec}} {{
     proc $cmd {{args}} {{puts "CALL [lindex [info level 0] 0] $args"}}
 }}
 """)

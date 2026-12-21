@@ -55,6 +55,12 @@ set(BUILD_STATIC 0 CACHE STRING "Static build flow: static + shell")
 # Recommended for most users, since it's much faster than BUILD_STATIC and the shell is the configurable part of Coyote
 set(BUILD_SHELL 1 CACHE STRING "Build shell, linking against existing design check-point")
 
+# With BUILD_STATIC=1, black-box the shell after routing and write the locked
+# static checkpoint (static_routed_locked.dcp) for later shell builds. A static
+# build used only for its own bitstream can skip this with STATIC_LOCK=0; the
+# bitstream always comes from shell_routed.dcp.
+set(STATIC_LOCK 1 CACHE STRING "Write the locked static checkpoint in static builds")
+
 # Build the user logic (vFPGA) and link it against an existing shell 
 set(BUILD_APP 0 CACHE STRING "Build app portion of the design (on top of existing shell config)")
 
@@ -212,6 +218,15 @@ set(AVED_IPREPO_PATH "" CACHE PATH "AVED iprepo containing cmd_queue, hw_discove
 # It builds on top of EN_AMC: the DDR4 controller, the M00_INI route to it and the
 # PMC->DDR load path all come from the AMC integration.
 set(EN_APU 0 CACHE STRING "Enable A72/APU (Linux) integration on V80; requires EN_AMC=1")
+
+# The PLM that Vivado builds for a V80 static whose CIPS enables a PS UART (every
+# static rebuilt from hw/bd/versal/cr_pci.tcl; the shipped static has none) prints its
+# boot log to UART0, and with those prints CPM5 PCIe link training stalls after a PDI
+# load. By default bitgen therefore rebuilds that PLM without UART prints (see
+# scripts/impl/plm_no_uart_print.sh); the log stays in the PLM's memory buffer.
+# Set to 1 to keep Vivado's PLM with the UART log, e.g. to debug boot on a board
+# whose PCIe link is not needed.
+set(V80_PLM_UART_LOG 0 CACHE STRING "Keep the PLM boot log on the V80 PS UART (breaks CPM5 PCIe link-up)")
 
 ##
 ## RECONFIGURATION
@@ -2108,7 +2123,7 @@ macro(gen_dep_lists)
     set(DEP_DCP_COMP_COMPLETION "")
     if((BUILD_SHELL OR BUILD_STATIC) AND NOT (EN_PR AND FPGA_ARCH STREQUAL "versal"))
         set(DEP_DCP_COMP_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/shell_route_complete)
-        if(BUILD_STATIC)
+        if(BUILD_STATIC AND STATIC_LOCK)
             list(APPEND DEP_DCP_LIST_COMP ${CMAKE_BINARY_DIR}/checkpoints/static_routed_locked.dcp)
         endif()
     endif()
