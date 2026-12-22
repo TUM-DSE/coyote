@@ -21,6 +21,8 @@ module tb;
     local_forward_host_wr wr (.s_req(wr_req), .m_req(wr_out), .s_axis(wr_app),
                               .m_axis(wr_app_out), .aclk(aclk), .aresetn(aresetn));
 
+    localparam int BEATS = 7;
+
     task automatic check_requests(input bit write, input longint length,
                                   input longint vaddr);
         req_t request, got;
@@ -67,31 +69,73 @@ module tb;
         aresetn = 1;
         repeat (2) @(negedge aclk);
 
-        // No request has been issued: both directions still pass data.
-        for (int beat = 0; beat < 3; beat++) begin
-            @(negedge aclk);
-            rd_in.tdata = 512'(beat + 16'h100);
-            rd_in.tkeep = beat == 2 ? 64'h0f : '1;
-            rd_in.tlast = beat == 2;
-            rd_in.tvalid = 1;
-            wr_app[0].tdata = 512'(beat + 16'h200);
-            wr_app[0].tkeep = '1;
-            wr_app[0].tlast = beat == 2;
-            wr_app[0].tid = 6'h2a;
-            wr_app[0].tvalid = 1;
-            #1;
-            if (!rd_app[0].tvalid || rd_app[0].tdata != rd_in.tdata ||
-                rd_app[0].tkeep != rd_in.tkeep || rd_app[0].tlast != rd_in.tlast ||
-                rd_app[0].tid != '0 || !rd_in.tready)
-                $fatal(1, "host input not forwarded at beat %0d", beat);
-            if (!wr_app_out.tvalid || wr_app_out.tdata != wr_app[0].tdata ||
-                wr_app_out.tlast != wr_app[0].tlast || !wr_app[0].tready)
-                $fatal(1, "application output not forwarded at beat %0d", beat);
-            @(posedge aclk);
-        end
+        // No request has been issued: both directions still pass data, with
+        // back-pressure, in order, and only through a register (nothing
+        // reaches an output in the cycle it is offered).
         @(negedge aclk);
-        rd_in.tvalid = 0;
-        wr_app[0].tvalid = 0;
+        rd_in.tdata = 512'h100; rd_in.tkeep = '1; rd_in.tvalid = 1;
+        wr_app[0].tdata = 512'h200; wr_app[0].tkeep = '1; wr_app[0].tid = 6'h2a;
+        wr_app[0].tvalid = 1;
+        #1;
+        if (rd_app[0].tvalid || wr_app_out.tvalid)
+            $fatal(1, "host stream passes the region boundary without a register");
+        rd_in.tvalid = 0; wr_app[0].tvalid = 0;
+        @(posedge aclk);
+        fork
+            begin : rd_producer
+                for (int beat = 0; beat < BEATS; beat++) begin
+                    @(negedge aclk);
+                    rd_in.tdata = 512'(beat + 16'h100);
+                    rd_in.tkeep = beat == BEATS - 1 ? 64'h0f : '1;
+                    rd_in.tlast = beat == BEATS - 1;
+                    rd_in.tvalid = 1;
+                    @(posedge aclk);
+                    while (!rd_in.tready) @(posedge aclk);
+                end
+                @(negedge aclk);
+                rd_in.tvalid = 0;
+            end
+            begin : wr_producer
+                for (int beat = 0; beat < BEATS; beat++) begin
+                    @(negedge aclk);
+                    wr_app[0].tdata = 512'(beat + 16'h200);
+                    wr_app[0].tkeep = '1;
+                    wr_app[0].tlast = beat == BEATS - 1;
+                    wr_app[0].tid = 6'h2a;
+                    wr_app[0].tvalid = 1;
+                    @(posedge aclk);
+                    while (!wr_app[0].tready) @(posedge aclk);
+                end
+                @(negedge aclk);
+                wr_app[0].tvalid = 0;
+            end
+            begin : consumers
+                int rd_got = 0, wr_got = 0, cycle = 0;
+                while (rd_got < BEATS || wr_got < BEATS) begin
+                    @(negedge aclk);
+                    rd_app[0].tready = (cycle % 3) != 1;
+                    wr_app_out.tready = (cycle % 4) != 2;
+                    cycle++;
+                    @(posedge aclk);
+                    if (rd_app[0].tvalid && rd_app[0].tready) begin
+                        if (rd_app[0].tdata != 512'(rd_got + 16'h100) ||
+                            rd_app[0].tlast != (rd_got == BEATS - 1) ||
+                            rd_app[0].tkeep != (rd_got == BEATS - 1 ? 64'h0f : '1) ||
+                            rd_app[0].tid != '0)
+                            $fatal(1, "host input beat %0d wrong", rd_got);
+                        rd_got++;
+                    end
+                    if (wr_app_out.tvalid && wr_app_out.tready) begin
+                        if (wr_app_out.tdata != 512'(wr_got + 16'h200) ||
+                            wr_app_out.tlast != (wr_got == BEATS - 1))
+                            $fatal(1, "application output beat %0d wrong", wr_got);
+                        wr_got++;
+                    end
+                end
+            end
+        join
+        @(negedge aclk);
+        rd_app[0].tready = 1; wr_app_out.tready = 1;
 
         check_requests(1'b0, 9000, 48'h1000);
         check_requests(1'b1, 320, 48'h8000);

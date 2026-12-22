@@ -37,10 +37,14 @@ import lynxTypes::*;
  *
  * Drop-in replacement for local_credits_host_wr. Requests are queued and
  * split at PMTU_HOST exactly as with credits, but the application's output is
- * passed straight to the service: the service decides which host write
- * carries it, so it cannot be held back for this vFPGA's own write requests.
- * The service provides flow control. Only one host stream per vFPGA is
- * supported.
+ * passed to the service without credits: the service decides which host
+ * write carries it, so it cannot be held back for this vFPGA's own write
+ * requests. The service provides flow control. Only one host stream per
+ * vFPGA is supported.
+ *
+ * The request output and the application's output are registered here (as
+ * the credit arbiter and the data queue do in local_credits_host_wr), so the
+ * region boundary is register to register in both directions.
  */
 module local_forward_host_wr #(
     parameter N_DESTS                   = 1,
@@ -61,14 +65,19 @@ module local_forward_host_wr #(
     end
 
     metaIntf #(.STYPE(req_t)) req_q (.*);
+    metaIntf #(.STYPE(req_t)) req_parsed (.*);
+    AXI4S axis_d (.*);
 
     queue_meta #(.QDEPTH(QDEPTH)) inst_queue_sink (.aclk(aclk), .aresetn(aresetn), .s_meta(s_req), .m_meta(req_q));
-    req_parser #(.PARSE_SIZE(PMTU_HOST)) inst_parser (.aclk(aclk), .aresetn(aresetn), .s_req(req_q), .m_req(m_req));
+    req_parser #(.PARSE_SIZE(PMTU_HOST)) inst_parser (.aclk(aclk), .aresetn(aresetn), .s_req(req_q), .m_req(req_parsed));
+    meta_reg #(.DATA_BITS($bits(req_t))) inst_req_reg (.aclk(aclk), .aresetn(aresetn), .s_meta(req_parsed), .m_meta(m_req));
 
-    assign m_axis.tvalid    = s_axis[0].tvalid;
-    assign m_axis.tdata     = s_axis[0].tdata;
-    assign m_axis.tkeep     = s_axis[0].tkeep;
-    assign m_axis.tlast     = s_axis[0].tlast;
-    assign s_axis[0].tready = m_axis.tready;
+    assign axis_d.tvalid    = s_axis[0].tvalid;
+    assign axis_d.tdata     = s_axis[0].tdata;
+    assign axis_d.tkeep     = s_axis[0].tkeep;
+    assign axis_d.tlast     = s_axis[0].tlast;
+    assign s_axis[0].tready = axis_d.tready;
+
+    axis_reg inst_dq_reg (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_d), .m_axis(m_axis));
 
 endmodule

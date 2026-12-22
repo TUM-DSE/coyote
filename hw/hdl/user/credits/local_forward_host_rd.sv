@@ -37,10 +37,14 @@ import lynxTypes::*;
  *
  * Drop-in replacement for local_credits_host_rd. Requests are queued and
  * split at PMTU_HOST exactly as with credits, but the host stream is passed
- * straight to the application: the data that reaches this region is chosen
- * by the resident service, not by this vFPGA's own read requests, so it
- * cannot be matched against them. The service provides flow control.
+ * to the application without credits: the data that reaches this region is
+ * chosen by the resident service, not by this vFPGA's own read requests, so
+ * it cannot be matched against them. The service provides flow control.
  * Only one host stream per vFPGA is supported.
+ *
+ * The request output and the host stream are registered here (as the
+ * credit arbiter and the data queue do in local_credits_host_rd), so the
+ * region boundary is register to register in both directions.
  */
 module local_forward_host_rd #(
     parameter N_DESTS                   = 1,
@@ -61,15 +65,20 @@ module local_forward_host_rd #(
     end
 
     metaIntf #(.STYPE(req_t)) req_q (.*);
+    metaIntf #(.STYPE(req_t)) req_parsed (.*);
+    AXI4S axis_q (.*);
 
     queue_meta #(.QDEPTH(QDEPTH)) inst_queue_sink (.aclk(aclk), .aresetn(aresetn), .s_meta(s_req), .m_meta(req_q));
-    req_parser #(.PARSE_SIZE(PMTU_HOST)) inst_parser (.aclk(aclk), .aresetn(aresetn), .s_req(req_q), .m_req(m_req));
+    req_parser #(.PARSE_SIZE(PMTU_HOST)) inst_parser (.aclk(aclk), .aresetn(aresetn), .s_req(req_q), .m_req(req_parsed));
+    meta_reg #(.DATA_BITS($bits(req_t))) inst_req_reg (.aclk(aclk), .aresetn(aresetn), .s_meta(req_parsed), .m_meta(m_req));
 
-    assign m_axis[0].tvalid = s_axis.tvalid;
-    assign m_axis[0].tdata  = s_axis.tdata;
-    assign m_axis[0].tkeep  = s_axis.tkeep;
-    assign m_axis[0].tlast  = s_axis.tlast;
+    axis_reg inst_dq_reg (.aclk(aclk), .aresetn(aresetn), .s_axis(s_axis), .m_axis(axis_q));
+
+    assign m_axis[0].tvalid = axis_q.tvalid;
+    assign m_axis[0].tdata  = axis_q.tdata;
+    assign m_axis[0].tkeep  = axis_q.tkeep;
+    assign m_axis[0].tlast  = axis_q.tlast;
     assign m_axis[0].tid    = '0;
-    assign s_axis.tready    = m_axis[0].tready;
+    assign axis_q.tready    = m_axis[0].tready;
 
 endmodule
