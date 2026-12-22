@@ -19,6 +19,9 @@ pkgs.runCommand "coyote-user-host-forward-check"
       ${coyoteRoot}/hw/hdl/common/queues/fifo.sv \
       ${coyoteRoot}/hw/hdl/common/queues/queue_meta.sv \
       ${coyoteRoot}/hw/hdl/user/req/req_parser.sv \
+      ${coyoteRoot}/hw/hdl/common/regs/meta_reg.sv \
+      ${coyoteRoot}/hw/hdl/common/regs/axis_reg.sv \
+      ${coyoteRoot}/tests/user_host_forward/ip_models.sv \
       ${coyoteRoot}/hw/hdl/user/credits/local_forward_host_rd.sv \
       ${coyoteRoot}/hw/hdl/user/credits/local_forward_host_wr.sv \
       ${coyoteRoot}/tests/user_host_forward/tb.sv

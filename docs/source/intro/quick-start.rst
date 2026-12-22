@@ -421,7 +421,9 @@ regions (for example, data read through vFPGA 0 and processed in region 2)
 breaks that pairing, and the credits then hold the data of every region that
 issued no matching request. Set ``EN_USER_HOST_FORWARD=1`` so that application
 wrappers forward their host streams without credits; host requests are still
-queued and split at ``PMTU_HOST``. The service must then provide flow control.
+queued and split at ``PMTU_HOST``, and the request output and both host streams
+are registered inside the wrapper (one cycle each), as with credits. The service
+must then provide flow control.
 The option requires an external dynamic service and ``N_STRM_AXI=1``. It only
 changes logic inside the application partition, so the setting is exported with
 the shell, and an application may also enable it against a shell exported
