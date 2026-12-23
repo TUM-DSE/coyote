@@ -17,6 +17,7 @@
  *  - firmware node removed: Linux needs only PSCI (TF-A) for CPUs. Without the node the
  *    zynqmp firmware/power/clock drivers cannot bind to PMC-managed resources.
  *  - bootargs for the initramfs shell.
+ *  - vfpga-user: the vFPGA user windows as a posted (Device-nGnRE) user-space mapping.
  */
 /include/ "../a2/v80-coyote-apu.dts"
 
@@ -31,5 +32,34 @@
 
 	chosen {
 		bootargs = "console=ttyAMA0,115200 earlycon rdinit=/init";
+	};
+
+	/*
+	 * vFPGA user control windows for user space, through /dev/vfpga-user (the
+	 * coyote,mmio-window driver): vFPGA i at 0x4_0012_0000 + i * 0x4_0000, 64 KB each,
+	 * the host's BAR4 + VFPGA_CTRL_OFFS + i * VFPGA_CTRL_SIZE + VFPGA_CTRL_USER_OFFS, for
+	 * the 16 vFPGAs Coyote supports. The driver maps them Device-nGnRE, so register writes
+	 * may be acknowledged early; /dev/mem maps the same addresses Device-nGnRnE. Access
+	 * only the windows of vFPGAs the loaded shell has.
+	 */
+	vfpga-user@400120000 {
+		compatible = "coyote,mmio-window";
+		label = "vfpga-user";
+		reg = <0x4 0x00120000 0x0 0x10000>,
+		      <0x4 0x00160000 0x0 0x10000>,
+		      <0x4 0x001a0000 0x0 0x10000>,
+		      <0x4 0x001e0000 0x0 0x10000>,
+		      <0x4 0x00220000 0x0 0x10000>,
+		      <0x4 0x00260000 0x0 0x10000>,
+		      <0x4 0x002a0000 0x0 0x10000>,
+		      <0x4 0x002e0000 0x0 0x10000>,
+		      <0x4 0x00320000 0x0 0x10000>,
+		      <0x4 0x00360000 0x0 0x10000>,
+		      <0x4 0x003a0000 0x0 0x10000>,
+		      <0x4 0x003e0000 0x0 0x10000>,
+		      <0x4 0x00420000 0x0 0x10000>,
+		      <0x4 0x00460000 0x0 0x10000>,
+		      <0x4 0x004a0000 0x0 0x10000>,
+		      <0x4 0x004e0000 0x0 0x10000>;
 	};
 };
