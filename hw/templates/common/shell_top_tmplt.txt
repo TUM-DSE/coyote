@@ -152,6 +152,27 @@ module shell_top (
     (* io_buffer_type = "none" *) input  logic                              s_axi_main_bready,
     (* io_buffer_type = "none" *) output logic                              s_axi_main_bvalid,
 
+{% if cnfg.en_apu_direct_ctrl %}
+    // Direct A72 control window from the static layer (xclk)
+    (* io_buffer_type = "none" *) input  logic[31:0]                                  s_axi_apu_direct_araddr,
+    (* io_buffer_type = "none" *) output logic                                        s_axi_apu_direct_arready,
+    (* io_buffer_type = "none" *) input  logic                                        s_axi_apu_direct_arvalid,
+    (* io_buffer_type = "none" *) input  logic[31:0]                                  s_axi_apu_direct_awaddr,
+    (* io_buffer_type = "none" *) output logic                                        s_axi_apu_direct_awready,
+    (* io_buffer_type = "none" *) input  logic                                        s_axi_apu_direct_awvalid,
+    (* io_buffer_type = "none" *) input  logic                                        s_axi_apu_direct_bready,
+    (* io_buffer_type = "none" *) output logic[1:0]                                   s_axi_apu_direct_bresp,
+    (* io_buffer_type = "none" *) output logic                                        s_axi_apu_direct_bvalid,
+    (* io_buffer_type = "none" *) output logic[63:0]                                  s_axi_apu_direct_rdata,
+    (* io_buffer_type = "none" *) input  logic                                        s_axi_apu_direct_rready,
+    (* io_buffer_type = "none" *) output logic[1:0]                                   s_axi_apu_direct_rresp,
+    (* io_buffer_type = "none" *) output logic                                        s_axi_apu_direct_rvalid,
+    (* io_buffer_type = "none" *) input  logic[63:0]                                  s_axi_apu_direct_wdata,
+    (* io_buffer_type = "none" *) output logic                                        s_axi_apu_direct_wready,
+    (* io_buffer_type = "none" *) input  logic[7:0]                                   s_axi_apu_direct_wstrb,
+    (* io_buffer_type = "none" *) input  logic                                        s_axi_apu_direct_wvalid,
+{% endif %}
+
 {% if cnfg.en_v80_r5_provider %}
     // R5 provider polling path from the persistent static layer
     (* io_buffer_type = "none" *) input  logic[31:0]                        s_axi_r5_provider_araddr,
@@ -713,6 +734,60 @@ module shell_top (
 {% endfor %}
 {% endif %}
 
+{% if cnfg.en_apu_direct_ctrl %}
+    // ================-----------------------------------------------------------------
+    // DIRECT A72 CONTROL WINDOW
+    // ================-----------------------------------------------------------------
+    // One handshake crossing from the static clock into the vFPGA control clock,
+    // then a decode onto each vFPGA's user control port (see apu_direct_route).
+    AXI4L axi_apu_direct_xclk ();
+    AXI4L axi_apu_direct_cc ();
+    AXI4L axi_apu_direct [N_REGIONS] ();
+
+    assign axi_apu_direct_xclk.araddr  = AXI_ADDR_BITS'(s_axi_apu_direct_araddr);
+    assign axi_apu_direct_xclk.arprot  = 3'b0;
+    assign axi_apu_direct_xclk.arqos   = 4'b0;
+    assign axi_apu_direct_xclk.arregion = 4'b0;
+    assign axi_apu_direct_xclk.arvalid = s_axi_apu_direct_arvalid;
+    assign s_axi_apu_direct_arready    = axi_apu_direct_xclk.arready;
+    assign axi_apu_direct_xclk.awaddr  = AXI_ADDR_BITS'(s_axi_apu_direct_awaddr);
+    assign axi_apu_direct_xclk.awprot  = 3'b0;
+    assign axi_apu_direct_xclk.awqos   = 4'b0;
+    assign axi_apu_direct_xclk.awregion = 4'b0;
+    assign axi_apu_direct_xclk.awvalid = s_axi_apu_direct_awvalid;
+    assign s_axi_apu_direct_awready    = axi_apu_direct_xclk.awready;
+    assign axi_apu_direct_xclk.wdata   = s_axi_apu_direct_wdata;
+    assign axi_apu_direct_xclk.wstrb   = s_axi_apu_direct_wstrb;
+    assign axi_apu_direct_xclk.wvalid  = s_axi_apu_direct_wvalid;
+    assign s_axi_apu_direct_wready     = axi_apu_direct_xclk.wready;
+    assign s_axi_apu_direct_bresp      = axi_apu_direct_xclk.bresp;
+    assign s_axi_apu_direct_bvalid     = axi_apu_direct_xclk.bvalid;
+    assign axi_apu_direct_xclk.bready  = s_axi_apu_direct_bready;
+    assign s_axi_apu_direct_rdata      = axi_apu_direct_xclk.rdata;
+    assign s_axi_apu_direct_rresp      = axi_apu_direct_xclk.rresp;
+    assign s_axi_apu_direct_rvalid     = axi_apu_direct_xclk.rvalid;
+    assign axi_apu_direct_xclk.rready  = s_axi_apu_direct_rready;
+
+    axil_handshake_ccross #(.ADDR_BITS(32)) inst_apu_direct_ccross (
+        .s_aclk(xclk), .s_aresetn(xresetn),
+{% if cnfg.en_uclk %}
+        .m_aclk(uclk), .m_aresetn(uresetn),
+{% else %}
+        .m_aclk(aclk), .m_aresetn(aresetn),
+{% endif %}
+        .s_axi(axi_apu_direct_xclk), .m_axi(axi_apu_direct_cc)
+    );
+
+    apu_direct_route #(.N_PORTS(N_REGIONS)) inst_apu_direct_route (
+{% if cnfg.en_uclk %}
+        .aclk(uclk), .aresetn(uresetn),
+{% else %}
+        .aclk(aclk), .aresetn(aresetn),
+{% endif %}
+        .s_axi(axi_apu_direct_cc), .m_axi(axi_apu_direct)
+    );
+
+{% endif %}
     shell_ctrl_cc inst_shell_ctrl_cc (
         .xclk(xclk),
         .xresetn(xresetn),
@@ -1942,6 +2017,9 @@ module shell_top (
         .app_aresetn(app_aresetn),
 {% endif %}
         .s_axi_ctrl(axi_ctrl[0+:{{ cnfg.n_reg }}]),
+{% if cnfg.en_apu_direct_ctrl %}
+        .s_axi_apu_direct(axi_apu_direct),
+{% endif %}
 {% if cnfg.en_v80_r5_provider %}
         .s_axi_r5_provider(axi_r5_provider),
         .s_axi_coprocessor_ctrl(axi_coprocessor_ctrl),

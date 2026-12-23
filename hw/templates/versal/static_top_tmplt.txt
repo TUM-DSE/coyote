@@ -50,6 +50,11 @@ module static_top (
     AXI4L.m                                 m_axi_r5_provider,
 {% endif %}
 
+{% if cnfg.en_apu_direct_ctrl %}
+    // Direct A72 control window (xclk, offset addresses)
+    AXI4L.m                                 m_axi_apu_direct,
+{% endif %}
+
     // AXI debug hub control
     AXI4.m                                  m_axi_debug_hub,
 
@@ -305,6 +310,88 @@ module static_top (
         .r5_provider_wvalid(m_axi_r5_provider.wvalid),
 {% endif %}
 
+{% if cnfg.en_apu_direct_ctrl %}
+        // M_AXI_FPD out to apu_ctrl_port, and its shell window back in
+        .axi_apu_araddr(apu_araddr),
+        .axi_apu_arburst(apu_arburst),
+        .axi_apu_arcache(apu_arcache),
+        .axi_apu_arid(apu_arid),
+        .axi_apu_arlen(apu_arlen),
+        .axi_apu_arlock(apu_arlock),
+        .axi_apu_arprot(apu_arprot),
+        .axi_apu_arqos(apu_arqos),
+        .axi_apu_arready(apu_arready),
+        .axi_apu_arsize(apu_arsize),
+        .axi_apu_aruser(apu_aruser),
+        .axi_apu_arvalid(apu_arvalid),
+        .axi_apu_awaddr(apu_awaddr),
+        .axi_apu_awburst(apu_awburst),
+        .axi_apu_awcache(apu_awcache),
+        .axi_apu_awid(apu_awid),
+        .axi_apu_awlen(apu_awlen),
+        .axi_apu_awlock(apu_awlock),
+        .axi_apu_awprot(apu_awprot),
+        .axi_apu_awqos(apu_awqos),
+        .axi_apu_awready(apu_awready),
+        .axi_apu_awsize(apu_awsize),
+        .axi_apu_awuser(apu_awuser),
+        .axi_apu_awvalid(apu_awvalid),
+        .axi_apu_bid(apu_bid),
+        .axi_apu_bready(apu_bready),
+        .axi_apu_bresp(apu_bresp),
+        .axi_apu_bvalid(apu_bvalid),
+        .axi_apu_rdata(apu_rdata),
+        .axi_apu_rid(apu_rid),
+        .axi_apu_rlast(apu_rlast),
+        .axi_apu_rready(apu_rready),
+        .axi_apu_rresp(apu_rresp),
+        .axi_apu_rvalid(apu_rvalid),
+        .axi_apu_wdata(apu_wdata),
+        .axi_apu_wlast(apu_wlast),
+        .axi_apu_wready(apu_wready),
+        .axi_apu_wstrb(apu_wstrb),
+        .axi_apu_wvalid(apu_wvalid),
+        .axi_apu_shell_araddr(apu_shell_araddr),
+        .axi_apu_shell_arburst(apu_shell_arburst),
+        .axi_apu_shell_arcache(apu_shell_arcache),
+        .axi_apu_shell_arid(apu_shell_arid),
+        .axi_apu_shell_arlen(apu_shell_arlen),
+        .axi_apu_shell_arlock(apu_shell_arlock),
+        .axi_apu_shell_arprot(apu_shell_arprot),
+        .axi_apu_shell_arqos(apu_shell_arqos),
+        .axi_apu_shell_arready(apu_shell_arready),
+        .axi_apu_shell_arsize(apu_shell_arsize),
+        .axi_apu_shell_aruser(apu_shell_aruser),
+        .axi_apu_shell_arvalid(apu_shell_arvalid),
+        .axi_apu_shell_awaddr(apu_shell_awaddr),
+        .axi_apu_shell_awburst(apu_shell_awburst),
+        .axi_apu_shell_awcache(apu_shell_awcache),
+        .axi_apu_shell_awid(apu_shell_awid),
+        .axi_apu_shell_awlen(apu_shell_awlen),
+        .axi_apu_shell_awlock(apu_shell_awlock),
+        .axi_apu_shell_awprot(apu_shell_awprot),
+        .axi_apu_shell_awqos(apu_shell_awqos),
+        .axi_apu_shell_awready(apu_shell_awready),
+        .axi_apu_shell_awsize(apu_shell_awsize),
+        .axi_apu_shell_awuser(apu_shell_awuser),
+        .axi_apu_shell_awvalid(apu_shell_awvalid),
+        .axi_apu_shell_bid(apu_shell_bid),
+        .axi_apu_shell_bready(apu_shell_bready),
+        .axi_apu_shell_bresp(apu_shell_bresp),
+        .axi_apu_shell_bvalid(apu_shell_bvalid),
+        .axi_apu_shell_rdata(apu_shell_rdata),
+        .axi_apu_shell_rid(apu_shell_rid),
+        .axi_apu_shell_rlast(apu_shell_rlast),
+        .axi_apu_shell_rready(apu_shell_rready),
+        .axi_apu_shell_rresp(apu_shell_rresp),
+        .axi_apu_shell_rvalid(apu_shell_rvalid),
+        .axi_apu_shell_wdata(apu_shell_wdata),
+        .axi_apu_shell_wlast(apu_shell_wlast),
+        .axi_apu_shell_wready(apu_shell_wready),
+        .axi_apu_shell_wstrb(apu_shell_wstrb),
+        .axi_apu_shell_wvalid(apu_shell_wvalid),
+{% endif %}
+
         // Shell configuration & control
         .axi_main_araddr(lsb_araddr), 
         .axi_main_arburst(axi_main_int.arburst),
@@ -550,6 +637,115 @@ module static_top (
         .CH0_DDR4_0_0_odt(CH0_DDR4_0_0_odt),
         .CH0_DDR4_0_0_reset_n(CH0_DDR4_0_0_reset_n){% endif %}
     );
+
+{% if cnfg.en_apu_direct_ctrl %}
+    // A72 control port: CIPS M_AXI_FPD (apu_*) split into the shell window
+    // (apu_shell_*, back into the BD) and the direct window (m_axi_apu_direct)
+    logic [15:0] apu_arid, apu_awid, apu_bid, apu_rid, apu_aruser, apu_awuser;
+    logic [43:0] apu_araddr, apu_awaddr;
+    logic [7:0]  apu_arlen, apu_awlen, apu_wstrb;
+    logic [2:0]  apu_arsize, apu_awsize, apu_arprot, apu_awprot;
+    logic [1:0]  apu_arburst, apu_awburst, apu_bresp, apu_rresp;
+    logic [0:0]  apu_arlock, apu_awlock;
+    logic [3:0]  apu_arcache, apu_awcache, apu_arqos, apu_awqos;
+    logic        apu_arvalid, apu_arready, apu_awvalid, apu_awready, apu_wvalid, apu_wready, apu_wlast;
+    logic        apu_bvalid, apu_bready, apu_rvalid, apu_rready, apu_rlast;
+    logic [63:0] apu_wdata, apu_rdata;
+    logic [15:0] apu_shell_arid, apu_shell_awid, apu_shell_bid, apu_shell_rid, apu_shell_aruser, apu_shell_awuser;
+    logic [43:0] apu_shell_araddr, apu_shell_awaddr;
+    logic [7:0]  apu_shell_arlen, apu_shell_awlen, apu_shell_wstrb;
+    logic [2:0]  apu_shell_arsize, apu_shell_awsize, apu_shell_arprot, apu_shell_awprot;
+    logic [1:0]  apu_shell_arburst, apu_shell_awburst, apu_shell_bresp, apu_shell_rresp;
+    logic [0:0]  apu_shell_arlock, apu_shell_awlock;
+    logic [3:0]  apu_shell_arcache, apu_shell_awcache, apu_shell_arqos, apu_shell_awqos;
+    logic        apu_shell_arvalid, apu_shell_arready, apu_shell_awvalid, apu_shell_awready, apu_shell_wvalid, apu_shell_wready, apu_shell_wlast;
+    logic        apu_shell_bvalid, apu_shell_bready, apu_shell_rvalid, apu_shell_rready, apu_shell_rlast;
+    logic [63:0] apu_shell_wdata, apu_shell_rdata;
+
+    apu_ctrl_port inst_apu_ctrl_port (
+        .aclk(xclk),
+        .aresetn(sresetn),
+        .s_araddr(apu_araddr),
+        .s_arburst(apu_arburst),
+        .s_arcache(apu_arcache),
+        .s_arid(apu_arid),
+        .s_arlen(apu_arlen),
+        .s_arlock(apu_arlock),
+        .s_arprot(apu_arprot),
+        .s_arqos(apu_arqos),
+        .s_arready(apu_arready),
+        .s_arsize(apu_arsize),
+        .s_aruser(apu_aruser),
+        .s_arvalid(apu_arvalid),
+        .s_awaddr(apu_awaddr),
+        .s_awburst(apu_awburst),
+        .s_awcache(apu_awcache),
+        .s_awid(apu_awid),
+        .s_awlen(apu_awlen),
+        .s_awlock(apu_awlock),
+        .s_awprot(apu_awprot),
+        .s_awqos(apu_awqos),
+        .s_awready(apu_awready),
+        .s_awsize(apu_awsize),
+        .s_awuser(apu_awuser),
+        .s_awvalid(apu_awvalid),
+        .s_bid(apu_bid),
+        .s_bready(apu_bready),
+        .s_bresp(apu_bresp),
+        .s_bvalid(apu_bvalid),
+        .s_rdata(apu_rdata),
+        .s_rid(apu_rid),
+        .s_rlast(apu_rlast),
+        .s_rready(apu_rready),
+        .s_rresp(apu_rresp),
+        .s_rvalid(apu_rvalid),
+        .s_wdata(apu_wdata),
+        .s_wlast(apu_wlast),
+        .s_wready(apu_wready),
+        .s_wstrb(apu_wstrb),
+        .s_wvalid(apu_wvalid),
+        .m_shell_araddr(apu_shell_araddr),
+        .m_shell_arburst(apu_shell_arburst),
+        .m_shell_arcache(apu_shell_arcache),
+        .m_shell_arid(apu_shell_arid),
+        .m_shell_arlen(apu_shell_arlen),
+        .m_shell_arlock(apu_shell_arlock),
+        .m_shell_arprot(apu_shell_arprot),
+        .m_shell_arqos(apu_shell_arqos),
+        .m_shell_arready(apu_shell_arready),
+        .m_shell_arsize(apu_shell_arsize),
+        .m_shell_aruser(apu_shell_aruser),
+        .m_shell_arvalid(apu_shell_arvalid),
+        .m_shell_awaddr(apu_shell_awaddr),
+        .m_shell_awburst(apu_shell_awburst),
+        .m_shell_awcache(apu_shell_awcache),
+        .m_shell_awid(apu_shell_awid),
+        .m_shell_awlen(apu_shell_awlen),
+        .m_shell_awlock(apu_shell_awlock),
+        .m_shell_awprot(apu_shell_awprot),
+        .m_shell_awqos(apu_shell_awqos),
+        .m_shell_awready(apu_shell_awready),
+        .m_shell_awsize(apu_shell_awsize),
+        .m_shell_awuser(apu_shell_awuser),
+        .m_shell_awvalid(apu_shell_awvalid),
+        .m_shell_bid(apu_shell_bid),
+        .m_shell_bready(apu_shell_bready),
+        .m_shell_bresp(apu_shell_bresp),
+        .m_shell_bvalid(apu_shell_bvalid),
+        .m_shell_rdata(apu_shell_rdata),
+        .m_shell_rid(apu_shell_rid),
+        .m_shell_rlast(apu_shell_rlast),
+        .m_shell_rready(apu_shell_rready),
+        .m_shell_rresp(apu_shell_rresp),
+        .m_shell_rvalid(apu_shell_rvalid),
+        .m_shell_wdata(apu_shell_wdata),
+        .m_shell_wlast(apu_shell_wlast),
+        .m_shell_wready(apu_shell_wready),
+        .m_shell_wstrb(apu_shell_wstrb),
+        .m_shell_wvalid(apu_shell_wvalid),
+        .m_direct(m_axi_apu_direct)
+    );
+{% endif %}
 
     // The NoC addresses are 64-bit long and start 0x201_0000_0000
     // Therefore, we keep the lower 28 bits and ignore the upper bits, as they are used for NoC routing

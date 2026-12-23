@@ -226,6 +226,20 @@ set(AVED_IPREPO_PATH "" CACHE PATH "AVED iprepo containing cmd_queue, hw_discove
 # static is re-implemented with the shell and the full image gets the A72 image.
 set(EN_APU 0 CACHE STRING "Enable A72/APU (Linux) integration on V80")
 
+# With EN_APU=1, EN_APU_DIRECT_CTRL=1 adds a direct A72 control window next to
+# the A72's view of the shell control map. M_AXI_FPD enters a port in the
+# static layer that keeps the shell window at 0x4_0000_0000 (256 MB, through
+# the static SmartConnect as before) and serves the direct window at
+# 0x4_1000_0000 (256 MB, same layout): vFPGA i's user window at
+# +0x10_0000 + i * 0x4_0000 + 0x2_0000 reaches that vFPGA's control port over
+# one clock crossing, without the SmartConnects, width converters and register
+# arrays of the shell path. Only vFPGA user windows answer there (DECERR
+# elsewhere); +0x0 holds an identity/scratch register at the port.
+# APU_DIRECT_CTRL_STAGES register slices sit between the crossing and each
+# vFPGA port (timing on large floorplans).
+set(EN_APU_DIRECT_CTRL 0 CACHE STRING "Enable the direct A72 control window (requires EN_APU)")
+set(APU_DIRECT_CTRL_STAGES 1 CACHE STRING "Register slices between the direct A72 window crossing and each vFPGA")
+
 # The PLM that Vivado builds for a V80 static whose CIPS enables a PS UART (every
 # static rebuilt from hw/bd/versal/cr_pci.tcl; the shipped static has none) prints its
 # boot log to UART0, and with those prints CPM5 PCIe link training stalls after a PDI
@@ -1509,6 +1523,12 @@ macro(validation_checks_hw)
         if(EN_APU AND NOT FDEV_NAME STREQUAL "v80")
             message(FATAL_ERROR "EN_APU=1 is only supported on V80 (FDEV_NAME=v80).")
         endif()
+        if(NOT EN_APU_DIRECT_CTRL MATCHES "^[01]$" OR NOT APU_DIRECT_CTRL_STAGES MATCHES "^[0-4]$")
+            message(FATAL_ERROR "EN_APU_DIRECT_CTRL must be 0 or 1 and APU_DIRECT_CTRL_STAGES 0..4")
+        endif()
+        if(EN_APU_DIRECT_CTRL AND NOT EN_APU)
+            message(FATAL_ERROR "EN_APU_DIRECT_CTRL=1 requires EN_APU=1")
+        endif()
         # EN_APU no longer requires EN_AMC: cr_pci.tcl brings the DDR4 controller,
         # the M00_INI NoC route, the PMC->DDR load path and the host PCIe window
         # up for EITHER consumer, so the APU can ride alongside the R5
@@ -1730,6 +1750,8 @@ macro(validation_checks_hw)
         set(EN_AURORA_1 0)
         set(EN_AMC 0)
         set(EN_APU 0)
+        set(EN_APU_DIRECT_CTRL 0)
+        set(APU_DIRECT_CTRL_STAGES 1)
         set(V80_R5_PROVIDER_MAX_PACKET_BEATS 64)
         if(NOT PMTU_BYTES EQUAL -1)
             message(WARNING "PMTU_BYTES is ignored in the app flow; the shell's values are used")
