@@ -86,7 +86,7 @@ logic                   rd_busy;          // a routed read waits for R
 logic [SEL_BITS-1:0]    rd_sel;
 logic                   rd_err;           // DECERR response pending
 
-assign ar_dec = decode(s_axi.araddr);
+assign ar_dec = s_axi.arvalid ? decode(s_axi.araddr) : '0;
 assign ar_hit = ar_dec[0];
 assign ar_sel = ar_dec[SEL_BITS:1];
 
@@ -124,7 +124,7 @@ logic [SEL_BITS-1:0]    wr_sel;
 logic                   wr_err;
 logic                   aw_taken, w_taken;    // halves of the routed write accepted
 
-assign aw_dec = decode(s_axi.awaddr);
+assign aw_dec = (s_axi.awvalid || s_axi.wvalid) ? decode(s_axi.awaddr) : '0;
 assign aw_hit = aw_dec[0];
 assign aw_sel = aw_dec[SEL_BITS:1];
 
