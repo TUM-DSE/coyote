@@ -6,7 +6,7 @@ native APIs and individual rejection categories.
 
 `cpm_dma_timing_behavior.tcl` (also included by `template_contract.tcl`) runs the physical
 validate branch with mocked Vivado timing queries: a failing CPM DMA shim, or a failing
-shim-to-CPM5 path, rejects with enforcement off; a clean shim, or no shim, is accepted;
+shim-to-CPM5 or shim-to-fabric path, rejects with enforcement off; a clean shim, or no shim, is accepted;
 the diagnostic opt-out keeps the report and warns. The real-checkpoint evidence is recorded
 separately from this device-free check.
 

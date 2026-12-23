@@ -160,7 +160,14 @@ set clean_paths [list \
     [list max $cpm_outside $cpm_shim_a/D 0.412] \
     [list min $cpm_outside $cpm_shim_a/D 0.013] \
     [list max $cpm_shim_b/Q $cpm_hard/IN0 0.250] \
-    [list min $cpm_shim_b/Q $cpm_hard/IN0 0.020]]
+    [list min $cpm_shim_b/Q $cpm_hard/IN0 0.020] \
+    [list max $cpm_shim_b/Q $cpm_outside/D 0.300] \
+    [list min $cpm_shim_b/Q $cpm_outside/D 0.030]]
+set fabric_fail_paths [list \
+    [list max $cpm_outside $cpm_shim_a/D 0.412] \
+    [list min $cpm_outside $cpm_shim_a/D 0.013] \
+    [list max $cpm_shim_b/Q $cpm_outside/D -0.200] \
+    [list min $cpm_shim_b/Q $cpm_outside/D 0.030]]
 set setup_paths [list \
     [list max $cpm_outside $cpm_shim_a/D -1.124] \
     [list min $cpm_outside $cpm_shim_a/D 0.013]]
@@ -178,6 +185,7 @@ require_equal [dict get $clean outcome] accepted "clean shim outcome"
 require_equal [dict get $clean report_exists] 1 "clean shim report"
 require_cpm_text [dict get $clean report] "setup failing endpoints: 0" "clean shim report"
 require_cpm_text [dict get $clean report] "hold failing endpoints: 0" "clean shim report"
+require_cpm_text [dict get $clean report] "from shim: AXIST.u_demux/mdma_h2c_byp_in_reg -> fabric" "clean shim-to-fabric row"
 require_cpm_text [dict get $clean summary] {"reasons": []} "clean shim reasons"
 
 # Failing setup in the shim rejects with enforcement off.
@@ -186,6 +194,13 @@ require_equal [dict get $setup outcome] rejected "shim setup failure outcome"
 require_cpm_text [dict get $setup summary] "CPM DMA shim timing violates the interface rule" "shim setup reason"
 require_cpm_text [dict get $setup report] "setup failing endpoints: 1 (worst -1.124 ns)" "shim setup report"
 require_cpm_text [dict get $setup report] "AXIST.u_demux/u_h2c_axis_desegmenter" "shim setup sub-block row"
+
+# A failing shim-to-fabric path rejects even though no shim endpoint fails.
+set fabric [run_cpm_case fabric_fail [list $cpm_shim_a $cpm_shim_b] $fabric_fail_paths 0]
+require_equal [dict get $fabric outcome] rejected "shim-to-fabric failure outcome"
+require_cpm_text [dict get $fabric summary] "CPM DMA shim timing violates the interface rule" "shim-to-fabric reason"
+require_cpm_text [dict get $fabric report] "setup failing endpoints: 1 (worst -0.200 ns)" "shim-to-fabric report"
+require_cpm_text [dict get $fabric report] "from shim: AXIST.u_demux/mdma_h2c_byp_in_reg -> fabric" "shim-to-fabric row"
 
 # Failing hold in the shim rejects with enforcement off.
 set hold [run_cpm_case hold_fail [list $cpm_shim_a $cpm_shim_b] $hold_paths 0]
@@ -196,6 +211,12 @@ require_cpm_text [dict get $hold report] "hold failing endpoints: 1" "shim hold 
 set boundary [run_cpm_case boundary_fail [list $cpm_shim_a $cpm_shim_b] $boundary_paths 0]
 require_equal [dict get $boundary outcome] rejected "shim-to-CPM5 failure outcome"
 require_cpm_text [dict get $boundary report] "to CPM5: AXIST.u_demux/mdma_h2c_byp_in_reg" "boundary sub-block row"
+# The shim-to-CPM5 path is counted once, as a CPM5 row, not again as shim-to-fabric.
+require_cpm_text [dict get $boundary report] "setup failing endpoints: 1 (worst -0.050 ns)" "boundary counted once"
+if {[string first "-> fabric" [dict get $boundary report]] >= 0} {
+    puts stderr "boundary path double counted as shim-to-fabric"
+    exit 1
+}
 
 # Designs without a CPM DMA shim are unaffected: no report, no reason.
 set absent [run_cpm_case no_shim {} {} 0]

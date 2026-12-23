@@ -466,8 +466,9 @@ proc cpm_dma_sub_block {pin} {
 }
 
 # Versal CPM DMA soft shim (qdma_*_wrapper_i under */cpm_0/inst). Negative setup or hold
-# slack on a shim endpoint or on a path between the shim and the CPM5 hard block rejects the
-# image regardless of IMPLEMENTATION_ENFORCE_TIMING. Designs without a shim are unaffected.
+# slack on any timing path that starts or ends in the shim (shim endpoints, shim-to-fabric,
+# fabric-to-shim, shim<->CPM5 hard block) rejects the image regardless of
+# IMPLEMENTATION_ENFORCE_TIMING. Designs without a shim are unaffected.
 # allow_violation (diagnostics only) keeps the report and turns the rejection into a warning.
 proc require_cpm_dma_interface_timing {report_path allow_violation} {
     set shim [get_cells -hier -quiet -filter {NAME =~ */cpm_0/inst/qdma_*_wrapper_i/* && IS_PRIMITIVE && IS_SEQUENTIAL}]
@@ -482,7 +483,8 @@ proc require_cpm_dma_interface_timing {report_path allow_violation} {
         set inside [get_timing_paths -delay_type $delay_type -to $shim -max_paths $max_paths -nworst 1]
         if {[llength $inside] == 0} { error "No $delay_type timing path is available for the CPM DMA shim" }
         set boundary [get_timing_paths -delay_type $delay_type -from $shim -to $hard -max_paths $max_paths -nworst 1]
-        if {[llength $inside] >= $max_paths || [llength $boundary] >= $max_paths} {
+        set outbound [get_timing_paths -delay_type $delay_type -from $shim -max_paths $max_paths -nworst 1]
+        if {[llength $inside] >= $max_paths || [llength $boundary] >= $max_paths || [llength $outbound] >= $max_paths} {
             error "CPM DMA shim $delay_type timing query was truncated"
         }
         foreach path $inside {
@@ -490,6 +492,11 @@ proc require_cpm_dma_interface_timing {report_path allow_violation} {
         }
         foreach path $boundary {
             lappend rows [list "to CPM5: [cpm_dma_sub_block [get_property STARTPOINT_PIN $path]]" $delay_type [get_property SLACK $path]]
+        }
+        # Shim-to-fabric: keep only endpoints outside the shim and CPM5, so no path is counted twice.
+        foreach path $outbound {
+            if {[regexp {/cpm_0/inst/(qdma_[^/]+_wrapper_i|CPM_INST)/} [get_property ENDPOINT_PIN $path]]} { continue }
+            lappend rows [list "from shim: [cpm_dma_sub_block [get_property STARTPOINT_PIN $path]] -> fabric" $delay_type [get_property SLACK $path]]
         }
     }
 
@@ -513,7 +520,7 @@ proc require_cpm_dma_interface_timing {report_path allow_violation} {
     puts $fd "shim sequential primitives: [llength $shim]"
     puts $fd "CPM5 hard block: [get_property NAME [lindex $hard 0]]"
     puts $fd "allow_violation: $allow_violation"
-    puts $fd "rule: no negative setup (max) or hold (min) slack in the shim or between the shim and the CPM5 hard block"
+    puts $fd "rule: no negative setup (max) or hold (min) slack on any path that starts or ends in the shim"
     puts $fd "setup failing endpoints: $total_failing(max) (worst $total_worst(max) ns)"
     puts $fd "hold failing endpoints: $total_failing(min) (worst $total_worst(min) ns)"
     puts $fd ""
