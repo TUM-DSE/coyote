@@ -54,7 +54,8 @@ if {[catch {
     # In a one-region application the retained partitions are routed and
     # locked; see app_link_integrity_release_retained_prohibits.
     set retained_partitions {}
-    if {$cfg(build_app) eq 1 && [info exists cfg(app_rebuild_regions)] &&
+    if {[info exists cfg(build_app)] && $cfg(build_app) eq 1 &&
+        [info exists cfg(app_rebuild_regions)] &&
         [llength $cfg(app_rebuild_regions)] > 0 && $phase in {place route}} {
         source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
         lassign [app_link_integrity_rebuild_partitions $cfg(n_reg) $cfg(app_rebuild_regions)] \
