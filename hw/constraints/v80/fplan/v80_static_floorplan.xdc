@@ -64,32 +64,16 @@ resize_pblock [get_pblocks pblock_inst_shell] -add {URAM_CAS_DLY_X3Y2:URAM_CAS_D
 # If a future shell config (EN_RDMA, EN_TCP, EN_MEM) needs SLR1/SLR2 area,
 # revert to Strategy A by widening these ranges.
 resize_pblock [get_pblocks pblock_inst_shell] -add {CLOCKREGION_X5Y3:CLOCKREGION_X9Y4 CLOCKREGION_X4Y1:CLOCKREGION_X8Y2 CLOCKREGION_X5Y0:CLOCKREGION_X10Y0}
-# Enlarge the shell pblock to cover the full SLR1 (CR rows Y5-7) and SLR2 (Y8-10)
-# so the 32 vFPGAs fit -- but as PURE SITE RANGES (SLICE/BRAM/DSP/URAM), NOT full
-# CLOCKREGIONs.
+# Enlarge the shell pblock to the SLR1 (CR rows Y5-7) and SLR2 (Y8-10) fabric so
+# the vFPGA mesh fits. Use site ranges (SLICE/BRAM/DSP/URAM), not full
+# CLOCKREGIONs: a CLOCKREGION_X0Y5:... grab also takes the X0-column regions
+# that hold PS9_X0Y1 and PS9_X0Y2.
 #
-# WHY NOT full CLOCKREGIONs (the previous approach, reverted here): a
-# `-add CLOCKREGION_X0Y5:...` grab takes the ENTIRE clock region -- including the
-# column-X0 vertical clock/interconnect spine that carries CPM5(X0Y0) and
-# PS9(X0Y0-2) ground up out of SLR0. With that spine owned by the reconfigurable
-# shell partition, the static GND tie-off cannot route and route_design dies with
-#   [Route 35-534] Boundary Net GNDNet not completely routed
-#   (6492 CPM5 + 3020 PS9 unroutable pins; "Site pin does not reach interconnect
-#   fabric").
-# A SLICE/BRAM/DSP/URAM site range claims only those hard-block SITES; the INT /
-# clock / NoC tiles in the same clock regions stay static-owned, so the global
-# GNDNet still routes. This is exactly the shipped base pblock's style (lines
-# above: SLICE_X0Y428:.. + explicit RAMB/DSP/URAM/NoC tiles) -- proven GND-safe on
-# the shipped static_routed_locked_v80_gen5.dcp. SLICE_X0 columns are included and
-# are safe (the base already owns SLICE_X0Y428:X903 and routes GND); only the
-# INT/clock spine, which site ranges never touch, must stay static.
-#
-# Coordinates enumerated live from the device (link_design -part xcv80... ;
-# get_sites + CLOCK_REGION property): full SLR1 = CR rows Y5-7, full SLR2 = Y8-10.
-# The two SLICE rects below are the exact per-SLR bounding boxes (n=102528 = all of
-# SLR1, n=106720 = all of SLR2). SLR0 (line 66) left untouched -- its X4-X10 CRs do
-# not touch the X0 CPM5/PS9 spine, so they are not the GND culprit.
-resize_pblock [get_pblocks pblock_inst_shell] -add {SLICE_X0Y332:SLICE_X379Y619 SLICE_X0Y620:SLICE_X391Y903}
+# Clock regions X9Y7 and X9Y8 (east edge at the SLR1/SLR2 boundary) stay static.
+# With them in the shell partition the static GND net of a fresh static does not
+# route ([Route 35-534] Boundary Net GNDNet; CPM5_X0Y0, PS9 and NoC tie-off pins
+# unroutable), even on top of a floorplan that routes without them.
+resize_pblock [get_pblocks pblock_inst_shell] -add {SLICE_X0Y332:SLICE_X379Y523 SLICE_X0Y524:SLICE_X351Y715 SLICE_X0Y716:SLICE_X391Y903}
 # Hard-block columns (BRAM/DSP/URAM) are sparse -- their bounding-box corners are
 # not always real sites, so a coordinate range like DSP58_X0Y166:DSP58_X23Y451 is
 # rejected ([Place 30-342] invalid range). Add them as get_sites object lists
@@ -104,7 +88,7 @@ resize_pblock [get_pblocks pblock_inst_shell] -add {SLICE_X0Y332:SLICE_X379Y619 
 # (V80 rows are Y0..Y11; there is no Y12+, so *Y5 cannot accidentally match Y50).
 resize_pblock [get_pblocks pblock_inst_shell] -add [get_sites -quiet -filter {SITE_TYPE =~ RAMB18*  && (CLOCK_REGION =~ *Y5 || CLOCK_REGION =~ *Y6 || CLOCK_REGION =~ *Y7 || CLOCK_REGION =~ *Y8 || CLOCK_REGION =~ *Y9 || CLOCK_REGION =~ *Y10)}]
 resize_pblock [get_pblocks pblock_inst_shell] -add [get_sites -quiet -filter {SITE_TYPE =~ RAMB36*  && (CLOCK_REGION =~ *Y5 || CLOCK_REGION =~ *Y6 || CLOCK_REGION =~ *Y7 || CLOCK_REGION =~ *Y8 || CLOCK_REGION =~ *Y9 || CLOCK_REGION =~ *Y10)}]
-resize_pblock [get_pblocks pblock_inst_shell] -add [get_sites -quiet -filter {SITE_TYPE =~ URAM288* && (CLOCK_REGION =~ *Y5 || CLOCK_REGION =~ *Y6 || CLOCK_REGION =~ *Y7 || CLOCK_REGION =~ *Y8 || CLOCK_REGION =~ *Y9 || CLOCK_REGION =~ *Y10)}]
+resize_pblock [get_pblocks pblock_inst_shell] -add [get_sites -quiet -filter {SITE_TYPE =~ URAM288* && (CLOCK_REGION =~ *Y5 || CLOCK_REGION =~ *Y6 || CLOCK_REGION =~ *Y7 || CLOCK_REGION =~ *Y8 || CLOCK_REGION =~ *Y9 || CLOCK_REGION =~ *Y10) && CLOCK_REGION != X9Y7 && CLOCK_REGION != X9Y8}]
 resize_pblock [get_pblocks pblock_inst_shell] -add [get_sites -quiet -filter {SITE_TYPE =~ DSP58*   && (CLOCK_REGION =~ *Y5 || CLOCK_REGION =~ *Y6 || CLOCK_REGION =~ *Y7 || CLOCK_REGION =~ *Y8 || CLOCK_REGION =~ *Y9 || CLOCK_REGION =~ *Y10)}]
 # P2P Network-3 NoC endpoints (reconfigurable, instantiated in shell_top; placed by
 # xdc/p2p_noc_conn.xdc). Full CLOCKREGIONs used to sweep these tiles into the shell
