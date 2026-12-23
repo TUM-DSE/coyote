@@ -25,6 +25,7 @@
           control-fanout = check "/tests/control_fanout/check.nix";
           axis-decoupler = check "/tests/axis_decoupler/check.nix";
           local-copies = check "/tests/local_copies/check.nix";
+          apu-direct-control = check "/tests/apu_direct_control/check.nix";
           app-pr-ioctl = check "/tests/reconfig_app/check.nix";
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           driver-module = check "/tests/driver/check.nix";

@@ -36,6 +36,10 @@ module design_dynamic_top #(
 ) (
     // AXI4 Lite control
     AXI4L.s                                     s_axi_ctrl [N_REGIONS],
+{% if cnfg.en_apu_direct_ctrl %}
+    // Direct A72 control window, per vFPGA (region control clock)
+    AXI4L.s                                     s_axi_apu_direct [N_REGIONS],
+{% endif %}
 {% if cnfg.en_v80_r5_provider %}
     AXI4L.s                                     s_axi_r5_provider,
     AXI4L.s                                     s_axi_coprocessor_ctrl,
@@ -1664,9 +1668,30 @@ module design_dynamic_top #(
     metaIntf #(.STYPE(ack_t)) bpss_wr_cq_ul [N_REGIONS] ();
     
 
+{% if cnfg.en_apu_direct_ctrl %}
+    // The direct A72 window shares each vFPGA's user control port with the
+    // shell path, ahead of the decoupler, so decoupling applies to both.
+    AXI4L axi_apu_direct_s0 [N_REGIONS] ();
+    AXI4L axi_ctrl_user_s2 [N_REGIONS] ();
+
+    for(genvar i = 0; i < N_REGIONS; i++) begin : apu_direct_pipeline
+{% if cnfg.en_uclk %}
+        axil_reg_array #(.N_STAGES({{ cnfg.apu_direct_ctrl_stages }})) inst_slices (.aclk(uclk), .aresetn(uresetn), .s_axi(s_axi_apu_direct[i]), .m_axi(axi_apu_direct_s0[i]));
+        axil_mux2 inst_mux (.aclk(uclk), .aresetn(uresetn), .s_axi_0(axi_ctrl_user_s1[i]), .s_axi_1(axi_apu_direct_s0[i]), .m_axi(axi_ctrl_user_s2[i]));
+{% else %}
+        axil_reg_array #(.N_STAGES({{ cnfg.apu_direct_ctrl_stages }})) inst_slices (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_axi(s_axi_apu_direct[i]), .m_axi(axi_apu_direct_s0[i]));
+        axil_mux2 inst_mux (.aclk(aclk), .aresetn(region_control_aresetn[i]), .s_axi_0(axi_ctrl_user_s1[i]), .s_axi_1(axi_apu_direct_s0[i]), .m_axi(axi_ctrl_user_s2[i]));
+{% endif %}
+    end
+
+    logic [N_REGIONS-1:0] decouple_copy_18;
+    dcpl_copy inst_decouple_copy_18 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_18));
+    axil_decoupler (.decouple(decouple_copy_18), .s_axi(axi_ctrl_user_s2), .m_axi(axi_ctrl_user_ul));
+{% else %}
     logic [N_REGIONS-1:0] decouple_copy_18;
     dcpl_copy inst_decouple_copy_18 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_18));
     axil_decoupler (.decouple(decouple_copy_18), .s_axi(axi_ctrl_user_s1), .m_axi(axi_ctrl_user_ul));
+{% endif %}
     logic [N_REGIONS-1:0] decouple_copy_19;
     dcpl_copy inst_decouple_copy_19 (.aclk(decouple_clk), .s_decouple(decouple_uclk), .m_decouple(decouple_copy_19));
     meta_decoupler (.decouple(decouple_copy_19), .s_meta(notify_ul), .m_meta(notify_s1));

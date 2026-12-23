@@ -64,6 +64,10 @@ proc cr_bd_design_static { parentCell } {
   set amc_enabled [expr {$cnfg(fdev) eq "v80" && [info exists cnfg(en_amc)] && $cnfg(en_amc) eq 1}]
   set apu_enabled [expr {$cnfg(fdev) eq "v80" && $cnfg(en_apu) eq 1}]
   set ddr4_needed [expr {$amc_enabled || $apu_enabled}]
+  # Direct A72 control window: M_AXI_FPD leaves the BD (axi_apu) for the
+  # apu_ctrl_port in static_top, whose shell-window master comes back in
+  # (axi_apu_shell) to the SmartConnect S01 the CIPS drove before.
+  set apu_direct_enabled [expr {$apu_enabled && [info exists cnfg(en_apu_direct_ctrl)] && $cnfg(en_apu_direct_ctrl) eq 1}]
 
   # NoC slave-port layout. S00-S02 are always CPM-ctrl / CPM-DMA / PMC; the LPD
   # master (AMC) takes the next slot, then the four interleaved FPD CCI masters
@@ -192,6 +196,38 @@ proc cr_bd_design_static { parentCell } {
     ] $r5_provider
   }
 
+  if {$apu_direct_enabled} {
+    # The CIPS M_AXI_FPD master as a BD output (its widths propagate from the
+    # CIPS), and the shell-window master that apu_ctrl_port returns, with
+    # M_AXI_FPD's AXI4 signal set.
+    create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 axi_apu
+    set_property -dict [ list CONFIG.PROTOCOL {AXI4} CONFIG.ADDR_WIDTH {44} CONFIG.DATA_WIDTH {64} ] [get_bd_intf_ports axi_apu]
+    foreach {port mode} {axi_apu_shell Slave} {
+      set p [ create_bd_intf_port -mode $mode -vlnv xilinx.com:interface:aximm_rtl:1.0 $port ]
+      set_property -dict [ list \
+        CONFIG.PROTOCOL {AXI4} \
+        CONFIG.ADDR_WIDTH {44} \
+        CONFIG.DATA_WIDTH {64} \
+        CONFIG.ID_WIDTH {16} \
+        CONFIG.ARUSER_WIDTH {16} \
+        CONFIG.AWUSER_WIDTH {16} \
+        CONFIG.HAS_BURST {1} \
+        CONFIG.HAS_CACHE {1} \
+        CONFIG.HAS_LOCK {1} \
+        CONFIG.HAS_PROT {1} \
+        CONFIG.HAS_QOS {1} \
+        CONFIG.HAS_REGION {0} \
+        CONFIG.HAS_BRESP {1} \
+        CONFIG.HAS_RRESP {1} \
+        CONFIG.HAS_WSTRB {1} \
+        CONFIG.NUM_READ_OUTSTANDING {2} \
+        CONFIG.NUM_WRITE_OUTSTANDING {2} \
+        CONFIG.SUPPORTS_NARROW_BURST {1} \
+        CONFIG.READ_WRITE_MODE {READ_WRITE} \
+      ] $p
+    }
+  }
+
   # Debug Hub IP control
   set axi_debug_hub [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 axi_debug_hub ]
   set_property -dict [ list \
@@ -253,6 +289,9 @@ proc cr_bd_design_static { parentCell } {
   set xclk_busif "m_axis_h2c:s_axis_c2h:axi_cnfg:axi_main:axi_debug_hub"
   if {$r5_provider_enabled} {
     append xclk_busif ":r5_provider"
+  }
+  if {$apu_direct_enabled} {
+    append xclk_busif ":axi_apu:axi_apu_shell"
   }
   set_property -dict [ list \
     CONFIG.ASSOCIATED_BUSIF $xclk_busif \
@@ -1116,8 +1155,14 @@ proc cr_bd_design_static { parentCell } {
 
   # Shell config & control --- axi_main
   connect_bd_intf_net [get_bd_intf_pins smartconnect_1/S00_AXI] [get_bd_intf_pins axi_noc_0/M01_AXI]
-  # APU/R5 path: M_AXI_FPD from CIPS into the shell control fabric (S01)
-  connect_bd_intf_net [get_bd_intf_pins versal_cips_0/M_AXI_FPD] [get_bd_intf_pins smartconnect_1/S01_AXI]
+  # APU/R5 path: M_AXI_FPD from CIPS into the shell control fabric (S01),
+  # through apu_ctrl_port in static_top when the direct window is enabled.
+  if {$apu_direct_enabled} {
+    connect_bd_intf_net [get_bd_intf_pins versal_cips_0/M_AXI_FPD] [get_bd_intf_ports axi_apu]
+    connect_bd_intf_net [get_bd_intf_ports axi_apu_shell] [get_bd_intf_pins smartconnect_1/S01_AXI]
+  } else {
+    connect_bd_intf_net [get_bd_intf_pins versal_cips_0/M_AXI_FPD] [get_bd_intf_pins smartconnect_1/S01_AXI]
+  }
   connect_bd_intf_net [get_bd_intf_ports axi_main] [get_bd_intf_pins smartconnect_1/M00_AXI]
 
   # Static config --- axi_cnfg
@@ -1300,7 +1345,16 @@ proc cr_bd_design_static { parentCell } {
   # Only axi_main is reachable via smartconnect_1 (which now has S01 from M_AXI_FPD).
   # axi_cnfg lives behind smartconnect_0 and is intentionally not exposed to the APU
   # — it carries static-layer/host config registers that the APU shouldn't touch.
-  assign_bd_address -offset 0x000400000000 -range 256M -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_FPD] [get_bd_addr_segs axi_main/Reg] -force
+  if {$apu_direct_enabled} {
+    # The CIPS sees one 512 MB window on apu_ctrl_port: the shell window below,
+    # the direct window above. apu_ctrl_port rebases the shell window onto
+    # axi_main's PCIe address, because one network may map a slave at one
+    # address only ([BD 41-1353]); static_top keeps the low address bits anyway.
+    assign_bd_address -offset 0x000400000000 -range 512M -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_FPD] [get_bd_addr_segs axi_apu/Reg] -force
+    assign_bd_address -offset 0x020800000000 -range [expr {$ddr4_needed ? "128M" : "256M"}] -target_address_space [get_bd_addr_spaces axi_apu_shell] [get_bd_addr_segs axi_main/Reg] -force
+  } else {
+    assign_bd_address -offset 0x000400000000 -range 256M -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_FPD] [get_bd_addr_segs axi_main/Reg] -force
+  }
   
   # PR control (SBI CSR) --- currently unused
   # assign_bd_address -offset 0x000101220000 -range 64K -target_address_space [get_bd_addr_spaces versal_cips_0/CPM_PCIE_NOC_1] [get_bd_addr_segs versal_cips_0/NOC_PMC_AXI_0/pspmc_0_psv_pmc_slave_boot] -force
