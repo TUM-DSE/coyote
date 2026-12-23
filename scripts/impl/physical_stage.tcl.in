@@ -51,6 +51,17 @@ if {[catch {
         read_checkpoint -incremental $incremental_reference_dcp
     }
 
+    # In a one-region application the retained partitions are routed and
+    # locked; see app_link_integrity_release_retained_prohibits.
+    set retained_partitions {}
+    if {$cfg(build_app) eq 1 && [info exists cfg(app_rebuild_regions)] &&
+        [llength $cfg(app_rebuild_regions)] > 0 && $phase in {place route}} {
+        source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
+        lassign [app_link_integrity_rebuild_partitions $cfg(n_reg) $cfg(app_rebuild_regions)] \
+            rebuilt_partitions retained_partitions
+        set prohibited_before [app_link_integrity_prohibited_sites]
+    }
+
     switch -- $phase {
         opt {
             set directive "${IMPLEMENTATION_OPT_DIRECTIVE}"
@@ -143,6 +154,11 @@ if {[catch {
         }
     }
 
+    if {[llength $retained_partitions] > 0} {
+        app_link_integrity_release_retained_prohibits $retained_partitions \
+            $prohibited_before \
+            [file join $report_dir [format "app_retained_prohibits_%s%s.txt" $phase $report_suffix]]
+    }
     if {$incremental_mode eq "reference" && $phase in {place route}} {
         report_incremental_reuse \
             -file [file join $report_dir [format "shell_%s_incremental_reuse%s.rpt" $phase $report_suffix]]

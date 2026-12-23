@@ -1061,3 +1061,60 @@ proc app_link_integrity_require_retained_regions {
         error "Retained application regions differ from the shell: [join $reasons {; }] (report: $summary_path)"
     }
 }
+
+# Names of the sites that carry PROHIBIT, as a sorted list.
+proc app_link_integrity_prohibited_sites {} {
+    set sites {}
+    foreach site [get_sites -quiet -filter {PROHIBIT == 1}] {
+        lappend sites [get_property NAME $site]
+    }
+    return [lsort -unique $sites]
+}
+
+# place_design prohibits the sites of a reconfigurable partition that static
+# nets route through. In a one-region application the retained partitions are
+# routed and locked, so their boundary nets route through them and the sites
+# of their own locked cells become prohibited, which bitstream DRC then
+# reports as PLDL-1. The shell implemented those modules without these
+# prohibits. This restores that state for the sites the phase newly
+# prohibited that hold locked cells of a retained partition. A site that also
+# holds any other cell is an error, so the release never covers a newly
+# placed cell; newly prohibited sites without retained cells stay prohibited.
+proc app_link_integrity_release_retained_prohibits {
+    retained_partitions before_sites report_path
+} {
+    set released {}
+    set fd [open $report_path w]
+    fconfigure $fd -encoding utf-8 -translation lf
+    puts $fd "# Newly prohibited sites holding locked cells of retained application partitions, released"
+    foreach site [app_link_integrity_prohibited_sites] {
+        if {$site in $before_sites} { continue }
+        set retained 0
+        set other {}
+        foreach cell [get_cells -quiet -of_objects [get_sites $site]] {
+            set name [get_property NAME $cell]
+            set owned 0
+            foreach path $retained_partitions {
+                if {[string first "$path/" $name] == 0} { set owned 1 }
+            }
+            if {$owned && [get_property IS_LOC_FIXED $cell]} {
+                incr retained
+            } else {
+                lappend other $name
+            }
+        }
+        if {$retained == 0} { continue }
+        if {[llength $other] > 0} {
+            close $fd
+            error "Prohibited site $site holds locked retained-region cells and [llength $other] other cell(s), e.g. [lindex $other 0]"
+        }
+        puts $fd "$site $retained"
+        lappend released $site
+    }
+    close $fd
+    if {[llength $released] > 0} {
+        set_property PROHIBIT false [get_sites $released]
+    }
+    puts "** Released [llength $released] retained-region site prohibit(s) (report: $report_path)"
+    return [llength $released]
+}
