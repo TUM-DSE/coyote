@@ -6,6 +6,18 @@ import tempfile
 
 root = pathlib.Path(sys.argv[1]).resolve()
 
+# Retained-region fingerprints need a Vivado design; record the calls instead.
+RETAINED_MOCKS = """
+proc app_link_integrity_sha256_file {path} { return [string repeat a 64] }
+proc app_link_integrity_capture_retained_regions {retained rebuilt prefix} {
+    puts "CAPTURE_RETAINED retained={$retained} rebuilt={$rebuilt}"
+    return [list $retained]
+}
+proc app_link_integrity_require_retained_regions {summary phase metadata rebuilt reference candidate} {
+    puts "REQUIRE_RETAINED $phase [file tail $summary] rebuilt={$rebuilt}"
+}
+"""
+
 
 def run_flow(
     template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0,
@@ -37,7 +49,9 @@ foreach cmd {{create_project add_files set_property link_design write_checkpoint
     proc $cmd {{args}} {{puts "CALL [lindex [info level 0] 0] $args"}}
 }}
 """)
-        (work / "app_link_integrity.tcl").write_text("""
+        (work / "app_link_integrity.tcl").write_text(f"""
+source {{{root}/scripts/dyn/app_link_integrity.tcl}}
+""" + RETAINED_MOCKS + """
 proc app_link_integrity_validate_region_layout {partitions} {
     puts "NATIVE_LAYOUT_VALIDATE $partitions"
 }
@@ -116,6 +130,24 @@ last_verify = output.rindex("NATIVE_PR_VERIFY")
 first_partial = output.index("CALL write_device_image -force -cell")
 assert last_verify < first_partial, output
 
+# An app implementing region 2 of 3 checks the retained regions against the
+# shell and writes only region 2's partial; the full image is optional.
+code, output = run_flow("impl/bitgen.tcl.in", 3, build_app=1, extra_cfg="app_rebuild_regions {2}")
+assert code == 0, output
+partials = [line for line in output.splitlines() if line.startswith("CALL write_device_image -force -cell")]
+assert len(partials) == 1 and "inst_user_wrapper_2 " in partials[0] and partials[0].endswith("/config_0/vfpga_c0_2.pdi"), output
+assert "REQUIRE_RETAINED routed app_retained_regions_c0.json" in output, output
+assert output.index("REQUIRE_RETAINED") < output.index("CALL write_device_image -force -cell"), output
+assert "full_image" not in output, output
+code, output = run_flow(
+    "impl/bitgen.tcl.in", 3, build_app=1,
+    extra_cfg="app_rebuild_regions {2} app_write_full_image 1 en_apu 1 en_amc 0 en_v80_r5_provider 0",
+)
+assert code == 0, output
+assert "-no_partial_pdifile" in output and "config_0/full_image/cyt_top.pdi" in output, output
+combine = [line for line in output.splitlines() if "--combine" in line]
+assert any("bitstreams/config_0/full_image/cyt_top_base.pdi - bitstreams/config_0/full_image/static_files/apu.elf" in line for line in combine), output
+
 for template in ("dyn/flow_dyn_link_versal.tcl.in", "dyn/flow_dyn_finalize.tcl.in"):
     for overrides in ({"configs": 2}, {"regions": 0}, {"regions": 16}, {"nested": 1}):
         code, output = run_flow(template, **overrides)
@@ -124,16 +156,17 @@ code, output = run_flow("dyn/flow_dyn_finalize.tcl.in", arch="ultrascale_plus")
 assert code != 0 and "CALL " not in output, output
 def run_app_link(
     regions, arch="versal", configs=1, validate_layout=0,
-    require_layout=0, require_pr_verify=0,
+    require_layout=0, require_pr_verify=0, extra_cfg="",
 ):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         (work / "config_0").mkdir()
-        (work / "shell/checkpoints").mkdir(parents=True)
+        (work / "shell/checkpoints/config_0").mkdir(parents=True)
         (work / "shell/checkpoints/shell_routed_locked.dcp").touch()
+        (work / "shell/checkpoints/config_0/shell_routed_c0.dcp").touch()
         (work / "shell/export.cmake").touch()
         (work / "base.tcl").write_text(f"""
-array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} fdev v80 fplan_path floorplan.xdc validate_region_layout {validate_layout} shell_path {{{work}/shell}} app_regions {{{' '.join(str(r) for r in range(regions))}}}}}
+array set cfg {{n_config {configs} n_reg {regions} fpga_arch {arch} fdev v80 fplan_path floorplan.xdc validate_region_layout {validate_layout} shell_path {{{work}/shell}} app_regions {{{' '.join(str(r) for r in range(regions))}}} {extra_cfg}}}
 set dcp_dir {{{work}}}
 set rprt_dir {{{work}/reports}}
 set part test_part
@@ -144,11 +177,13 @@ proc get_msg_config {{args}} {{return 0}}
 proc get_files {{args}} {{return $args}}
 proc get_filesets {{args}} {{return $args}}
 proc add_dynamic_impl_constraints {{}} {{puts "CALL add_dynamic_impl_constraints"}}
-foreach cmd {{create_project add_file add_files set_property link_design write_checkpoint close_project open_checkpoint}} {{
+foreach cmd {{create_project add_file add_files set_property link_design write_checkpoint close_project open_checkpoint update_design lock_design read_checkpoint}} {{
     proc $cmd {{args}} {{puts "CALL [lindex [info level 0] 0] $args"}}
 }}
 """)
-        (work / "app_link_integrity.tcl").write_text("""
+        (work / "app_link_integrity.tcl").write_text(f"""
+source {{{root}/scripts/dyn/app_link_integrity.tcl}}
+""" + RETAINED_MOCKS + """
 proc app_link_integrity_sha256_file {path} { return [string repeat a 64] }
 proc app_link_integrity_capture_boundary {partitions path} {
     puts "CAPTURE_BOUNDARY $path $partitions"
@@ -202,6 +237,28 @@ for regions, arch, configs in ((0, "versal", 1), (16, "versal", 1), (2, "ultrasc
     code, output = run_app_link(regions, arch, configs)
     assert code != 0 and "CALL " not in output, output
 print("PASS: immutable app link accepts two V80 regions and rejects invalid topology before Vivado calls")
+
+# Implementing one region of three: start from the shell's routed
+# configuration 0, black-box and refill only that region, lock everything else,
+# and fingerprint the retained regions before and after.
+code, output = run_app_link(3, extra_cfg="app_rebuild_regions {2}")
+assert code == 0, output
+cells = [f"inst_shell/inst_dynamic/inst_user_wrapper_{r}" for r in range(3)]
+assert "CALL link_design" not in output, output
+opened = [line for line in output.splitlines() if line.startswith("CALL open_checkpoint")]
+assert any(line.endswith("/shell/checkpoints/config_0/shell_routed_c0.dcp") for line in opened), output
+calls = [line for line in output.splitlines() if line.startswith(("CALL update_design", "CALL lock_design", "CALL read_checkpoint"))]
+assert calls[0] == f"CALL update_design -black_box -cell {cells[2]}", output
+assert calls[1] == "CALL lock_design -level routing", output
+assert len(calls) == 3 and calls[2].startswith(f"CALL read_checkpoint -cell {cells[2]} ") and calls[2].endswith("user_synthed_c0_2.dcp"), output
+assert "user_synthed_c0_0.dcp" not in output and "user_synthed_c0_1.dcp" not in output, output
+assert output.count(f"CAPTURE_RETAINED retained={{{cells[0]} {cells[1]}}} rebuilt={{{cells[2]}}}") == 2, output
+assert f"REQUIRE_RETAINED link app_retained_regions_link_c0.json rebuilt={{{cells[2]}}}" in output, output
+assert output.index("REQUIRE_RETAINED") < output.rindex("CALL write_checkpoint"), output
+for bad in ("app_rebuild_regions {3}", "app_rebuild_regions {x}"):
+    code, output = run_app_link(3, extra_cfg=bad)
+    assert code != 0 and "CALL " not in output, output
+print("PASS: one-region app link keeps the other regions of the routed shell")
 
 # Exercise CMake's actual public artifact inventory macro, not a copied loop.
 for regions in (1, 3):
@@ -269,4 +326,52 @@ file(WRITE "{work}/inventory.txt" "${{DEP_DCP_LIST_BGEN}}")
     inventory = set((work / "inventory.txt").read_text().split(";"))
     assert f"{work}/reports/config_0/native_pr_verify.rpt" in inventory, inventory
     assert {f"{work}/bitstreams/config_0/vfpga_c0_{r}.pdi" for r in range(2)} <= inventory, inventory
+
+# APP_REBUILD_REGIONS selects the implemented regions; only their images are declared.
+def app_inventory(rebuild, regions=3):
+    with tempfile.TemporaryDirectory() as tmp:
+        work = pathlib.Path(tmp)
+        floorplan = work / "floorplan.xdc"
+        floorplan.touch()
+        (work / "FindVivado.cmake").write_text("set(VIVADO_FOUND TRUE)\n")
+        script = work / "app-inventory.cmake"
+        script.write_text(f"""
+set(CMAKE_MODULE_PATH "{work}")
+include("{root}/cmake/FindCoyoteHW.cmake")
+set(CYT_DIR "{root}")
+set(CMAKE_BINARY_DIR "{work}")
+set(N_CONFIG 1)
+set(N_REGIONS {regions})
+set(FPGA_ARCH versal)
+set(FDEV_NAME v80)
+set(BUILD_SHELL 0)
+set(BUILD_APP 1)
+set(EN_PR 1)
+set(SHELL_PATH "{work}/shell")
+set(FPLAN_PATH "{floorplan}")
+set(IMPLEMENTATION_PHASE link)
+set(APP_REBUILD_REGIONS "{rebuild}")
+_validate_application_rebuild_regions()
+gen_dep_lists()
+file(WRITE "{work}/inventory.txt" "${{APP_REBUILD_REGIONS_TCL}}\n${{DEP_DCP_LIST_BGEN}}\n${{DEP_APP_LINK_EVIDENCE}}")
+""")
+        result = subprocess.run(["cmake", "-P", str(script)], cwd=work, text=True, capture_output=True)
+        if result.returncode != 0:
+            return None
+        normalized, images, evidence = (work / "inventory.txt").read_text().split("\n")
+        rel = lambda line: {pathlib.Path(p).relative_to(work).as_posix() for p in line.split(";") if p}
+        return normalized, rel(images), rel(evidence)
+
+normalized, images, evidence = app_inventory("2,0")
+assert normalized == "0 2", normalized
+assert {p for p in images if p.startswith("bitstreams/")} == {
+    f"bitstreams/config_0/vfpga_c0_{r}.{ext}" for r in (0, 2) for ext in ("pdi", "ltx")
+}, images
+assert "reports/config_0/app_retained_regions_c0.json" in images, images
+assert "reports/config_0/app_retained_regions_link_c0.json" in evidence, evidence
+normalized, images, evidence = app_inventory("")
+assert normalized == "" and "reports/config_0/app_retained_regions_c0.json" not in images, images
+assert {f"bitstreams/config_0/vfpga_c0_{r}.pdi" for r in range(3)} <= images, images
+for bad in ("3", "1,1", "-1", ";"):
+    assert app_inventory(bad) is None, bad
 print("PASS: one/three-region shell flows, app-only PR verification inventory, and exports; invalid inputs reject")

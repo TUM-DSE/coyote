@@ -27,6 +27,42 @@ Versal link/finalize Tcl guards now admit the supported one-configuration,
 constraint. Non-Versal finalization still rejects multiple regions. Existing
 floorplan, static-shell, provider and peer restrictions remain unchanged.
 
+## Application builds that implement some regions
+
+By default a Versal `BUILD_APP` build links every region's module against the
+shell's locked checkpoint (`checkpoints/shell_routed_locked.dcp`, every region a
+black box) and places and routes all of them again. Routing a region again can
+fail even when its module is unchanged, because the new routes near the region
+edge can collide with routing the locked static design took next to the
+shell's own module.
+
+`APP_REBUILD_REGIONS` (for example `2`, or `0,2`) implements only the listed
+regions. The link starts from the shell's routed configuration 0
+(`checkpoints/config_0/shell_routed_c0.dcp`, exported by the shell build):
+
+1. the listed regions become black boxes (`update_design -black_box`);
+2. `lock_design -level routing` locks the static design and every other
+   region's module with its placement and routing;
+3. the new modules fill the listed regions (`read_checkpoint -cell`);
+4. opt, place and route then implement only the listed regions.
+
+Bitgen writes partials (`bitstreams/config_0/vfpga_c0_<r>.pdi/.ltx`) only for
+the listed regions; the shell's partials stay valid for the others.
+`APP_WRITE_FULL_IMAGE=ON` also writes a full device image of the application
+configuration under `bitstreams/config_0/full_image/` (assembled like the
+shell's `cyt_top.pdi`, including any R5 or A72 firmware).
+
+The retained regions are checked twice against the shell's routed
+configuration 0, after linking (`reports/config_0/app_retained_regions_link_c0.json`)
+and before bitgen writes any image (`reports/config_0/app_retained_regions_c0.json`).
+Each check fingerprints every primitive cell of the region with its LOC and
+BEL, and the `ROUTE` of every net inside the region and of every boundary net
+no implemented region shares. Boundary nets shared with an implemented region
+(clocks, for example) are counted, not compared; their static part is covered
+by native PR verification. Any difference fails the build: this check is never
+advisory, since the retained regions get no new image. The empty default keeps
+the previous behaviour. Only one configuration is supported.
+
 ## Per-application debug routing
 
 Each application debug hub retains its vendor 2 MiB aperture:
@@ -71,5 +107,7 @@ per-region hub addresses and the static NoC aperture calculation.
 These device-free checks do not elaborate the complete Coyote design, synthesize
 application RTL, prove floorplan capacity, or validate native DFX/DRC/routing,
 timing, LTX, bitstream or runtime behavior. Those remain full-shell build and
-physical acceptance requirements. No independent-target application build or
-sibling-implementation preservation is provided by this flow.
+physical acceptance requirements. They also cover `APP_REBUILD_REGIONS`: the
+link calls, black-boxing order, partials, the full image, and the CMake
+inventory and option validation. Whether a retained region is unchanged is
+established only by the fingerprints of a real build.
