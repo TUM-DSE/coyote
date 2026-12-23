@@ -132,6 +132,7 @@ $diagnosis eval {
 interp delete $diagnosis
 source [file join [file dirname [info script]] admission_behavior.tcl]
 source [file join [file dirname [info script]] non_strict_behavior.tcl]
+source [file join [file dirname [info script]] cpm_dma_timing_behavior.tcl]
 
 foreach {source path} [list $base $base_path $physical $physical_path] {
     if {[regexp {\$\{(prefix|phase|report_suffix)\}} $source collision]} {
@@ -335,6 +336,7 @@ foreach required {
     route_design
     {proc report_bitstream_drc}
     {proc require_clean_bitstream_drc}
+    {proc require_cpm_dma_interface_timing}
     {get_drc_violations -name $run_name -filter {SEVERITY == Error}}
     {proc require_timing_closure}
     {foreach delay_type {max min}}
@@ -434,6 +436,7 @@ foreach required {
     {report_incremental_reuse}
     {[format "shell_%s_incremental_reuse%s.rpt" $phase $report_suffix]}
     {set enforce_timing "${IMPLEMENTATION_ENFORCE_TIMING}"}
+    {require_cpm_dma_interface_timing $report_path ${ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION}}
     {set outcome rejected}
     {write_checkpoint -force $output_dcp}
     {file delete -force $completion_path}
@@ -509,6 +512,7 @@ set cmake [read $cmake_fd]
 close $cmake_fd
 foreach required {
     {set(PROJECT_STAMP ${CMAKE_BINARY_DIR}/.coyote_project.stamp)}
+    {set(ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION OFF CACHE BOOL}
     {add_dependencies(synth project)}
     DEP_SOURCE_SYNTH_STATIC
     DEP_SOURCE_SYNTH_SHELL

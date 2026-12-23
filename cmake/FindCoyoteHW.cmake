@@ -384,6 +384,14 @@ set(IMPLEMENTATION_DRC_NAME "implementation_bitstream_gate" CACHE STRING "Immuta
 set(IMPLEMENTATION_VALIDATION_SUMMARY "" CACHE FILEPATH "Immutable validation machine-readable result")
 set(IMPLEMENTATION_TELEMETRY_PATH "" CACHE FILEPATH "Immutable phase machine-readable physical observations")
 set(IMPLEMENTATION_ENFORCE_TIMING 0 CACHE STRING "Fail immutable validation when timing closure is not met")
+# Diagnostics only: accept a validated Versal image whose CPM DMA shim fails timing. The report
+# and a warning are still written. Otherwise such an image is always rejected.
+set(ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION OFF CACHE BOOL "Diagnostics only: accept immutable validation with negative CPM DMA shim timing")
+if(ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION)
+    set(ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION 1)
+else()
+    set(ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION 0)
+endif()
 set(IMPLEMENTATION_INCREMENTAL_MODE "none" CACHE STRING "Immutable implementation mode: none or reference")
 set(IMPLEMENTATION_INCREMENTAL_REFERENCE_DCP "" CACHE FILEPATH "Explicit U280 incremental reference DCP")
 set(IMPLEMENTATION_OPT_DIRECTIVE "project" CACHE STRING "opt_design directive or project policy")
@@ -2655,6 +2663,10 @@ macro(gen_targets)
             list(APPEND PHYSICAL_STAGE_BYPRODUCTS
                 ${IMPLEMENTATION_VALIDATION_SUMMARY}
                 ${IMPLEMENTATION_REPORT_DIR}/shell_drc_bitstream_checks${IMPLEMENTATION_REPORT_SUFFIX}.rpt)
+            if(FPGA_ARCH STREQUAL "versal")
+                list(APPEND PHYSICAL_STAGE_BYPRODUCTS
+                    ${IMPLEMENTATION_REPORT_DIR}/shell_cpm_dma_interface_timing${IMPLEMENTATION_REPORT_SUFFIX}.rpt)
+            endif()
         endif()
         add_custom_command(
             OUTPUT ${IMPLEMENTATION_COMPLETION_PATH}
