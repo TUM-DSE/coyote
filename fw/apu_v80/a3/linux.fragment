@@ -33,3 +33,7 @@ CONFIG_DEVTMPFS_MOUNT=y
 # so it is mapped as non-cacheable device memory) and, once routed, the vFPGA.
 CONFIG_DEVMEM=y
 # CONFIG_STRICT_DEVMEM is not set
+#
+# /dev/vfpga-user: the vFPGA user windows of the Linux DT mapped Device-nGnRE (posted writes),
+# by the coyote,mmio-window driver from linux-patches/ (applied by the kernel build).
+CONFIG_COYOTE_MMIO_WINDOW=y
