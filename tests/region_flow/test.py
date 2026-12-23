@@ -255,6 +255,9 @@ assert "user_synthed_c0_0.dcp" not in output and "user_synthed_c0_1.dcp" not in 
 assert output.count(f"CAPTURE_RETAINED retained={{{cells[0]} {cells[1]}}} rebuilt={{{cells[2]}}}") == 2, output
 assert f"REQUIRE_RETAINED link app_retained_regions_link_c0.json rebuilt={{{cells[2]}}}" in output, output
 assert output.index("REQUIRE_RETAINED") < output.rindex("CALL write_checkpoint"), output
+# The static baseline is the composed design before the new module is read.
+lock = output.index("CALL lock_design")
+assert lock < output.index("CAPTURE_STATIC", lock) < output.index("CALL read_checkpoint"), output
 for bad in ("app_rebuild_regions {3}", "app_rebuild_regions {x}"):
     code, output = run_app_link(3, extra_cfg=bad)
     assert code != 0 and "CALL " not in output, output

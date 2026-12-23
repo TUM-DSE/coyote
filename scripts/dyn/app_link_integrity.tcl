@@ -512,6 +512,9 @@ proc app_link_integrity_write_summary {
     puts $fd "  },"
     puts $fd "  \"protectedStatic\": {"
     puts $fd {    "selection": "objects outside every application RP with IS_LOC_FIXED, IS_BEL_FIXED, or IS_ROUTE_FIXED",}
+    if {[dict exists $metadata protectedStaticReference]} {
+        puts $fd "    \"reference\": [app_link_integrity_json_string [dict get $metadata protectedStaticReference]],"
+    }
     puts $fd {    "placement": }
     app_link_integrity_write_static_pair $fd "    " \
         [dict get $before_static placement] [dict get $after_static placement] \

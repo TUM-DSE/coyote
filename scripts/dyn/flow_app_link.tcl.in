@@ -99,6 +99,18 @@ if {[catch {
                 update_design -black_box -cell $path
             }
             lock_design -level routing
+            # The retained modules route and fix static net segments that are
+            # unrouted in the locked shell, where every region is a black box.
+            # Reading the new modules must change nothing outside the
+            # implemented regions, so the composed design is the static
+            # baseline; bitgen's pr_verify compares the static design with the
+            # shell's routed configuration 0.
+            set before_static [app_link_integrity_capture_protected_static \
+                $reconfig_partitions \
+                "$scratch_dir/before_static_placement.txt" \
+                "$scratch_dir/before_static_routing.txt"]
+            set protected_static_reference \
+                "routed configuration 0 with the implemented regions as black boxes, locked"
             foreach path $rebuilt_partitions {
                 set j [lindex [split $path _] end]
                 read_checkpoint -cell $path \
@@ -128,6 +140,10 @@ if {[catch {
             vivadoVersion [version -short] \
             shellContractSha256 $shell_contract_sha256 \
             shellCheckpointSha256 $shell_checkpoint_sha256]
+        if {$rebuild_mode} {
+            dict set evidence_metadata protectedStaticReference \
+                $protected_static_reference
+        }
         app_link_integrity_validate_and_write \
             $partition_manifest $integrity_summary $evidence_metadata \
             $before_boundary $after_boundary $before_static $after_static \
