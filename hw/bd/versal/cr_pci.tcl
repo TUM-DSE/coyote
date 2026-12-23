@@ -197,9 +197,12 @@ proc cr_bd_design_static { parentCell } {
   }
 
   if {$apu_direct_enabled} {
-    # The CIPS M_AXI_FPD master as a BD output, and the shell-window master
-    # that apu_ctrl_port returns. Both carry M_AXI_FPD's AXI4 signal set.
-    foreach {port mode} {axi_apu Master axi_apu_shell Slave} {
+    # The CIPS M_AXI_FPD master as a BD output (its widths propagate from the
+    # CIPS), and the shell-window master that apu_ctrl_port returns, with
+    # M_AXI_FPD's AXI4 signal set.
+    create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 axi_apu
+    set_property -dict [ list CONFIG.PROTOCOL {AXI4} CONFIG.ADDR_WIDTH {44} CONFIG.DATA_WIDTH {64} ] [get_bd_intf_ports axi_apu]
+    foreach {port mode} {axi_apu_shell Slave} {
       set p [ create_bd_intf_port -mode $mode -vlnv xilinx.com:interface:aximm_rtl:1.0 $port ]
       set_property -dict [ list \
         CONFIG.PROTOCOL {AXI4} \
@@ -1344,10 +1347,11 @@ proc cr_bd_design_static { parentCell } {
   # — it carries static-layer/host config registers that the APU shouldn't touch.
   if {$apu_direct_enabled} {
     # The CIPS sees one 512 MB window on apu_ctrl_port: the shell window below,
-    # the direct window above. The returning shell-window master keeps the
-    # original addresses on axi_main.
+    # the direct window above. apu_ctrl_port rebases the shell window onto
+    # axi_main's PCIe address, because one network may map a slave at one
+    # address only ([BD 41-1353]); static_top keeps the low address bits anyway.
     assign_bd_address -offset 0x000400000000 -range 512M -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_FPD] [get_bd_addr_segs axi_apu/Reg] -force
-    assign_bd_address -offset 0x000400000000 -range 256M -target_address_space [get_bd_addr_spaces axi_apu_shell] [get_bd_addr_segs axi_main/Reg] -force
+    assign_bd_address -offset 0x020800000000 -range [expr {$ddr4_needed ? "128M" : "256M"}] -target_address_space [get_bd_addr_spaces axi_apu_shell] [get_bd_addr_segs axi_main/Reg] -force
   } else {
     assign_bd_address -offset 0x000400000000 -range 256M -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_FPD] [get_bd_addr_segs axi_main/Reg] -force
   }

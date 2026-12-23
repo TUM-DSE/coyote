@@ -36,7 +36,8 @@ import lynxTypes::*;
  *   [DIRECT_BASE, DIRECT_BASE + DIRECT_BYTES)  direct window
  *       offset < PROBE_BYTES                    port registers (this module)
  *       other offsets                           m_direct (AXI4-Lite, offset address)
- *   any other address                           m_shell (unchanged AXI4, to the SmartConnect)
+ *   any other address                           m_shell (AXI4, to the SmartConnect), rebased
+ *                                               from SHELL_BASE to SHELL_TARGET
  *
  * Port registers (64-bit):
  *   0x000  identity  {32'h0000_0001, "APUC"} (read-only)
@@ -66,7 +67,9 @@ module apu_ctrl_port #(
     parameter integer               USER_BITS    = 16,
     parameter logic [ADDR_BITS-1:0] DIRECT_BASE  = 44'h4_1000_0000,
     parameter logic [ADDR_BITS-1:0] DIRECT_BYTES = 44'h0_1000_0000,
-    parameter logic [ADDR_BITS-1:0] PROBE_BYTES  = 44'h0_0000_1000
+    parameter logic [ADDR_BITS-1:0] PROBE_BYTES  = 44'h0_0000_1000,
+    parameter logic [ADDR_BITS-1:0] SHELL_BASE   = 44'h4_0000_0000,
+    parameter logic [ADDR_BITS-1:0] SHELL_TARGET = 44'h4_0000_0000
 ) (
     input  logic                    aclk,
     input  logic                    aresetn,
@@ -283,7 +286,7 @@ assign direct_rd_active = (rd_state != RD_IDLE);
 // Shell window: the holding register drives the SmartConnect directly.
 assign m_shell_arvalid = ar_q_valid && !ar_q_direct && !direct_rd_active;
 assign m_shell_arid    = ar_q_id;
-assign m_shell_araddr  = ar_q_addr;
+assign m_shell_araddr  = ar_q_addr - SHELL_BASE + SHELL_TARGET;
 assign m_shell_arlen   = ar_q_len;
 assign m_shell_arsize  = ar_q_size;
 assign m_shell_arburst = ar_q_burst;
@@ -400,7 +403,7 @@ assign direct_wr_active = (wr_state != WR_IDLE);
 
 assign m_shell_awvalid = aw_q_valid && !aw_q_direct && !direct_wr_active;
 assign m_shell_awid    = aw_q_id;
-assign m_shell_awaddr  = aw_q_addr;
+assign m_shell_awaddr  = aw_q_addr - SHELL_BASE + SHELL_TARGET;
 assign m_shell_awlen   = aw_q_len;
 assign m_shell_awsize  = aw_q_size;
 assign m_shell_awburst = aw_q_burst;

@@ -662,7 +662,10 @@ module static_top (
     logic        apu_shell_bvalid, apu_shell_bready, apu_shell_rvalid, apu_shell_rready, apu_shell_rlast;
     logic [63:0] apu_shell_wdata, apu_shell_rdata;
 
-    apu_ctrl_port inst_apu_ctrl_port (
+    apu_ctrl_port #(
+        .SHELL_BASE(44'h4_0000_0000),
+        .SHELL_TARGET(44'h208_0000_0000)   // axi_main's PCIe address (cr_pci.tcl)
+    ) inst_apu_ctrl_port (
         .aclk(xclk),
         .aresetn(sresetn),
         .s_araddr(apu_araddr),
