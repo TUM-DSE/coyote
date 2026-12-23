@@ -781,6 +781,33 @@ module coprocessor_port_gateway_tb;
         end
         issue_command(3'd4, 0, 8'd10, 0, 4'd0);
 
+        // A beat offered in the cycle a provider fault appears is never
+        // published, even if the application saw it accepted.
+        issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+        @(negedge aclk);
+        application_send_tdata = 64'h7a17;
+        application_send_tkeep = '1;
+        application_send_tid = 4'h3;
+        application_send_tlast = 1'b1;
+        application_send_tvalid = 1'b1;
+        provider_fault[1] = 1'b1;
+        #1;
+        if (!provider_abort[1] || command_ready || provider_recv_tready[1]) begin
+            $fatal(1, "fault cycle did not abort the provider epoch");
+        end
+        @(posedge aclk);
+        @(negedge aclk);
+        application_send_tvalid = 1'b0;
+        repeat (3) begin
+            if (binding_state != 4 || !provider_abort[1] || provider_send_tvalid != '0 ||
+                application_send_tready || !streams_idle) begin
+                $fatal(1, "beat offered in the fault cycle was published");
+            end
+            @(negedge aclk);
+        end
+        provider_fault[1] = 1'b0;
+        issue_command(3'd4, 0, 8'd11, 0, 4'd0);
+
         $display("COPROCESSOR_PORT_GATEWAY_PASS");
         $finish;
     end

@@ -439,7 +439,10 @@ module coprocessor_port_gateway #(
             provider_send_generation[send_buffer_index] = send_buffer_generation;
         end
 
-        if (selected_valid && !binding_fault_event && !application_decoupled &&
+        // Provider faults are left out of the admission path for timing. A
+        // beat accepted in the cycle a provider fault appears is discarded
+        // with the send buffer, like one accepted a cycle earlier.
+        if (selected_valid && !packet_fault && !application_decoupled &&
             (binding_state == STATE_READY ||
              (binding_state == STATE_QUIESCING && application_send_open)) &&
             !send_buffer_valid) begin
@@ -513,6 +516,11 @@ module coprocessor_port_gateway #(
             end
             if (application_send_accept) begin
                 send_buffer_valid <= application_send_keep_valid;
+            end
+            // The buffer contents are only visible while send_buffer_valid is
+            // set, so an empty buffer captures every cycle. This keeps the
+            // fault/decouple admission terms off the wide load enable.
+            if (!send_buffer_valid) begin
                 send_buffer_index <= selected_index;
                 send_buffer_data <= application_send_tdata;
                 send_buffer_keep <= application_send_tkeep;
