@@ -126,6 +126,12 @@ if {[catch {
             } else {
                 require_timing_closure $label
             }
+            # Not governed by enforce_timing: the CPM DMA shim must meet timing in every accepted image.
+            set report_path [file join $report_dir [format "shell_cpm_dma_interface_timing%s.rpt" $report_suffix]]
+            if {[catch {require_cpm_dma_interface_timing $report_path ${ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION}} reason]} {
+                set outcome rejected
+                lappend reasons $reason
+            }
             set escaped_reasons {}
             foreach reason $reasons {
                 set escaped [string map [list \

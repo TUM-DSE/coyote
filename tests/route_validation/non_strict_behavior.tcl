@@ -3,7 +3,7 @@
 set fixture_dir [file join [pwd] non-strict-routing]
 file mkdir $fixture_dir
 set fixture_base [open [file join $fixture_dir base.tcl] w]
-foreach name {implementation_route_count require_complete_routing report_and_validate_routed_design} {
+foreach name {implementation_route_count require_complete_routing report_and_validate_routed_design cpm_dma_sub_block require_cpm_dma_interface_timing} {
     puts $fixture_base [extract_proc $base $name]
 }
 puts $fixture_base {
@@ -21,6 +21,7 @@ puts $fixture_base {
     proc require_timing_closure {args} {incr ::timing_calls; return 0}
     proc write_implementation_observations {args} {set ::observations $args}
     proc set_param {args} {}
+    proc get_cells {args} {return {}}
     proc open_checkpoint {args} {}
     proc write_checkpoint {args} {}
     proc close_project {} {}
@@ -54,7 +55,8 @@ foreach bad_route {{} CONFLICTS} {
         IMPLEMENTATION_VALIDATION_SUMMARY [file join $fixture_dir summary.json] \
         IMPLEMENTATION_TELEMETRY_PATH [file join $fixture_dir telemetry.json] \
         IMPLEMENTATION_INCREMENTAL_MODE none IMPLEMENTATION_INCREMENTAL_REFERENCE_DCP {} \
-        IMPLEMENTATION_ENFORCE_TIMING project] {
+        IMPLEMENTATION_ENFORCE_TIMING project \
+        ALLOW_CPM_DMA_INTERFACE_TIMING_VIOLATION 0] {
         $child eval [list set $name $value]
     }
     # exit is trapped, not interpreted as validation acceptance: rejected designs
