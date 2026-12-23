@@ -25,6 +25,29 @@ if {[catch {
             "inst_shell/inst_dynamic/inst_user_wrapper_$j"
     }
 
+    # With APP_REBUILD_REGIONS, only the listed regions are implemented. The
+    # application starts from the shell's routed configuration 0: the listed
+    # regions become black boxes, the static design and every other region
+    # are locked with their routing, and the new modules fill the black boxes.
+    # Without it, every region is linked against the locked shell.
+    set rebuild_regions [expr {[info exists cfg(app_rebuild_regions)] ? $cfg(app_rebuild_regions) : {}}]
+    set rebuild_mode [expr {[llength $rebuild_regions] > 0}]
+    if {$rebuild_mode} {
+        if {$cfg(fpga_arch) ne "versal" || $cfg(n_config) != 1} {
+            error "Implementing a subset of application regions requires Versal and one configuration"
+        }
+        lassign [app_link_integrity_rebuild_partitions $cfg(n_reg) $rebuild_regions] \
+            rebuilt_partitions retained_partitions
+        set reference_checkpoint \
+            "$cfg(shell_path)/checkpoints/config_0/shell_routed_c0.dcp"
+        if {![file isfile $reference_checkpoint]} {
+            error "Implementing a subset of application regions requires the shell's routed configuration 0: $reference_checkpoint"
+        }
+        set reference_checkpoint_sha256 \
+            [app_link_integrity_sha256_file $reference_checkpoint]
+        puts "** Implementing application regions {$rebuild_regions}; retaining [llength $retained_partitions] shell region(s)"
+    }
+
     for {set i 0} {$i < $cfg(n_config)} {incr i} {
         set evidence_dir "$rprt_dir/config_$i"
         set scratch_dir "$evidence_dir/.app_link_integrity"
@@ -46,24 +69,42 @@ if {[catch {
             "$scratch_dir/before_static_routing.txt"]
         close_project
 
-        create_project -in_memory -part $part
-        add_file $shell_checkpoint
-        for {set j 0} {$j < $cfg(n_reg)} {incr j} {
-            set user_dcp "$dcp_dir/config_$i/user_synthed_c$i\_$j.dcp"
-            add_files $user_dcp
-            set_property SCOPED_TO_CELLS \
-                "inst_shell/inst_dynamic/inst_user_wrapper_$j" \
-                [get_files $user_dcp]
-        }
-        add_dynamic_impl_constraints
-        if {$cfg(fplan_path) != "0"} {
-            add_files -fileset [get_filesets constrs_1] "$cfg(fplan_path)"
-            set_property PROCESSING_ORDER LATE \
-                [get_files [file tail $cfg(fplan_path)]]
-        }
+        if {!$rebuild_mode} {
+            create_project -in_memory -part $part
+            add_file $shell_checkpoint
+            for {set j 0} {$j < $cfg(n_reg)} {incr j} {
+                set user_dcp "$dcp_dir/config_$i/user_synthed_c$i\_$j.dcp"
+                add_files $user_dcp
+                set_property SCOPED_TO_CELLS \
+                    "inst_shell/inst_dynamic/inst_user_wrapper_$j" \
+                    [get_files $user_dcp]
+            }
+            add_dynamic_impl_constraints
+            if {$cfg(fplan_path) != "0"} {
+                add_files -fileset [get_filesets constrs_1] "$cfg(fplan_path)"
+                set_property PROCESSING_ORDER LATE \
+                    [get_files [file tail $cfg(fplan_path)]]
+            }
 
-        link_design -mode default -reconfig_partitions $reconfig_partitions \
-            -part $part -top cyt_top
+            link_design -mode default -reconfig_partitions $reconfig_partitions \
+                -part $part -top cyt_top
+        } else {
+            # The routed reference already carries the shell's constraints and
+            # region floorplan; the implemented modules bring their own.
+            open_checkpoint $reference_checkpoint
+            set reference_retained [app_link_integrity_capture_retained_regions \
+                $retained_partitions $rebuilt_partitions \
+                "$scratch_dir/reference_retained"]
+            foreach path $rebuilt_partitions {
+                update_design -black_box -cell $path
+            }
+            lock_design -level routing
+            foreach path $rebuilt_partitions {
+                set j [lindex [split $path _] end]
+                read_checkpoint -cell $path \
+                    "$dcp_dir/config_$i/user_synthed_c$i\_$j.dcp"
+            }
+        }
         if {$cfg(validate_region_layout) eq 1} {
             if {$cfg(fpga_arch) ne "versal"} {
                 error "Native region-layout validation is only supported on Versal"
@@ -91,6 +132,17 @@ if {[catch {
             $partition_manifest $integrity_summary $evidence_metadata \
             $before_boundary $after_boundary $before_static $after_static \
             ${REQUIRE_PR_VERIFY}
+        if {$rebuild_mode} {
+            set linked_retained [app_link_integrity_capture_retained_regions \
+                $retained_partitions $rebuilt_partitions \
+                "$scratch_dir/linked_retained"]
+            dict set evidence_metadata referenceCheckpointSha256 \
+                $reference_checkpoint_sha256
+            app_link_integrity_require_retained_regions \
+                "$evidence_dir/app_retained_regions_link_c$i.json" link \
+                $evidence_metadata $rebuilt_partitions \
+                $reference_retained $linked_retained
+        }
 
         # Retain physical-ABI and protected-static comparisons with the linked
         # checkpoint; explicit strict mode rejects incompatible findings.

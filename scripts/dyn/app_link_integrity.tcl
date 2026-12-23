@@ -798,3 +798,263 @@ proc app_link_integrity_validate_and_write {
     }
     return $comparison
 }
+
+######################################################################################
+# Retained application regions.
+#
+# An application build may implement only some regions. Every other region
+# keeps the module, placement, and routing of the shell's routed configuration
+# 0, locked. These procedures fingerprint the retained regions so a build can
+# show they are identical to the shell's.
+######################################################################################
+
+proc app_link_integrity_region_path {region} {
+    return "inst_shell/inst_dynamic/inst_user_wrapper_$region"
+}
+
+# Splits the region indices of an application into the implemented and the
+# retained partition paths. An empty rebuild list implements every region.
+proc app_link_integrity_rebuild_partitions {region_count rebuild_regions} {
+    set rebuilt {}
+    set retained {}
+    for {set j 0} {$j < $region_count} {incr j} {
+        if {[llength $rebuild_regions] == 0 || $j in $rebuild_regions} {
+            lappend rebuilt [app_link_integrity_region_path $j]
+        } else {
+            lappend retained [app_link_integrity_region_path $j]
+        }
+    }
+    foreach region $rebuild_regions {
+        if {![string is integer -strict $region] || $region < 0 ||
+            $region >= $region_count} {
+            error "Rebuilt application region $region is not below the region count $region_count"
+        }
+    }
+    return [list $rebuilt $retained]
+}
+
+# Top-level names of the nets connected to the boundary pins of a partition.
+proc app_link_integrity_partition_parent_nets {path} {
+    set cells [get_cells -quiet $path]
+    if {[llength $cells] != 1} {
+        error "Expected exactly one application partition $path, found [llength $cells]"
+    }
+    set nets [get_nets -quiet -of_objects [get_pins -quiet -of_objects $cells]]
+    if {[llength $nets] == 0} {
+        return {}
+    }
+    set parents {}
+    foreach net $nets parent [get_property -quiet PARENT $nets] {
+        if {$parent eq ""} {
+            set parent [get_property NAME $net]
+        }
+        lappend parents $parent
+    }
+    return [lsort -ascii -unique $parents]
+}
+
+# Fingerprints the placement and routing of one retained partition:
+#   - every primitive cell below the partition with its LOC and BEL;
+#   - the ROUTE of every net wholly inside the partition, and of every net
+#     crossing its boundary that no implemented partition shares.
+# Boundary nets shared with an implemented partition (for example a clock
+# that also enters it) legitimately gain routes there and are counted only;
+# their static part is covered by native PR verification. Power and ground
+# nets are excluded for the same reason. Lock state is not recorded, so a
+# locked and an unlocked copy of the same implementation are identical.
+proc app_link_integrity_capture_region_implementation {
+    path shared_parents placement_path routing_path
+} {
+    set cells [get_cells -quiet $path]
+    if {[llength $cells] != 1} {
+        error "Expected exactly one retained application partition $path, found [llength $cells]"
+    }
+    if {[app_link_integrity_is_true [app_link_integrity_property $cells IS_BLACKBOX]]} {
+        error "Retained application partition $path is a black box"
+    }
+    current_instance -quiet
+    current_instance -quiet $path
+    set primitives [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 1}]
+    set nets [get_nets -quiet -hierarchical \
+        -filter {TYPE != "POWER" && TYPE != "GROUND"}]
+    current_instance -quiet
+
+    set placement_records {}
+    if {[llength $primitives] > 0} {
+        foreach name [get_property NAME $primitives] \
+            ref [get_property REF_NAME $primitives] \
+            loc [get_property LOC $primitives] \
+            bel [get_property BEL $primitives] {
+            lappend placement_records [list cell $name $ref $loc $bel]
+        }
+    }
+    if {[llength $placement_records] == 0} {
+        error "Retained application partition $path has no primitive cells"
+    }
+
+    # Vivado names a hierarchical net group after one of its segments (PARENT),
+    # not necessarily the topmost one, so a net driven inside the partition
+    # can carry an inner name even when it leaves the partition.
+    set shared [dict create]
+    foreach parent $shared_parents {
+        dict set shared $parent 1
+    }
+    set boundary_parents [dict create]
+    foreach parent [app_link_integrity_partition_parent_nets $path] {
+        dict set boundary_parents $parent 1
+    }
+    set internal {}
+    if {[llength $nets] > 0} {
+        foreach net $nets name [get_property NAME $nets] \
+            parent [get_property -quiet PARENT $nets] {
+            if {($parent eq "" || $parent eq $name) &&
+                ![dict exists $boundary_parents $name]} {
+                lappend internal $net
+            }
+        }
+    }
+    set boundary_names {}
+    set shared_count 0
+    foreach parent [dict keys $boundary_parents] {
+        if {[dict exists $shared $parent]} {
+            incr shared_count
+        } else {
+            lappend boundary_names $parent
+        }
+    }
+    set boundary {}
+    if {[llength $boundary_names] > 0} {
+        set boundary [get_nets -quiet $boundary_names \
+            -filter {TYPE != "POWER" && TYPE != "GROUND"}]
+    }
+
+    set routing_records {}
+    foreach {kind group} [list internal $internal boundary $boundary] {
+        if {[llength $group] == 0} {
+            continue
+        }
+        foreach name [get_property NAME $group] \
+            route [get_property ROUTE $group] {
+            lappend routing_records [list $kind $name $route]
+        }
+    }
+    if {[llength $routing_records] == 0} {
+        error "Retained application partition $path has no routed nets"
+    }
+
+    app_link_integrity_write_canonical_records $placement_path \
+        [linsert $placement_records 0 [list format coyote-retained-region-placement-v1]]
+    app_link_integrity_write_canonical_records $routing_path \
+        [linsert $routing_records 0 [list format coyote-retained-region-routing-v1]]
+    return [dict create \
+        path $path \
+        primitiveCount [llength $placement_records] \
+        placementSha256 [app_link_integrity_sha256_file $placement_path] \
+        internalNetCount [llength $internal] \
+        boundaryNetCount [llength $boundary] \
+        sharedBoundaryNetCount $shared_count \
+        routingSha256 [app_link_integrity_sha256_file $routing_path]]
+}
+
+# Fingerprints every retained partition of the open design.
+proc app_link_integrity_capture_retained_regions {
+    retained_paths rebuilt_paths scratch_prefix
+} {
+    set shared {}
+    foreach path $rebuilt_paths {
+        lappend shared {*}[app_link_integrity_partition_parent_nets $path]
+    }
+    set shared [lsort -ascii -unique $shared]
+    set snapshots {}
+    foreach path $retained_paths {
+        set tail [lindex [split $path /] end]
+        lappend snapshots [app_link_integrity_capture_region_implementation \
+            $path $shared \
+            "${scratch_prefix}_${tail}_placement.txt" \
+            "${scratch_prefix}_${tail}_routing.txt"]
+    }
+    return $snapshots
+}
+
+proc app_link_integrity_compare_retained_regions {reference candidate} {
+    set reasons {}
+    if {[llength $reference] != [llength $candidate]} {
+        return [list "retained region count changed from [llength $reference] to [llength $candidate]"]
+    }
+    foreach before $reference after $candidate {
+        set path [dict get $before path]
+        if {[dict get $after path] ne $path} {
+            lappend reasons "retained region order changed at $path"
+            continue
+        }
+        foreach key {
+            primitiveCount placementSha256 internalNetCount boundaryNetCount
+            sharedBoundaryNetCount routingSha256
+        } {
+            if {[dict get $before $key] ne [dict get $after $key]} {
+                lappend reasons "retained region $path $key changed"
+            }
+        }
+    }
+    return $reasons
+}
+
+proc app_link_integrity_write_retained_snapshot {fd indent snapshot} {
+    puts $fd "${indent}\{"
+    puts $fd "${indent}  \"primitiveCount\": [dict get $snapshot primitiveCount],"
+    puts $fd "${indent}  \"placementSha256\": [app_link_integrity_json_string [dict get $snapshot placementSha256]],"
+    puts $fd "${indent}  \"internalNetCount\": [dict get $snapshot internalNetCount],"
+    puts $fd "${indent}  \"boundaryNetCount\": [dict get $snapshot boundaryNetCount],"
+    puts $fd "${indent}  \"sharedBoundaryNetCount\": [dict get $snapshot sharedBoundaryNetCount],"
+    puts $fd "${indent}  \"routingSha256\": [app_link_integrity_json_string [dict get $snapshot routingSha256]]"
+    puts -nonewline $fd "${indent}\}"
+}
+
+# Writes coyote.app-retained-regions/v1 evidence and fails when a retained
+# region differs from the reference. Partial images are written only for the
+# implemented regions, so a retained region that changed would leave the
+# device running a module that no image describes; this check is never
+# advisory.
+proc app_link_integrity_require_retained_regions {
+    summary_path phase metadata rebuilt_paths reference candidate
+} {
+    set reasons [app_link_integrity_compare_retained_regions $reference $candidate]
+    file mkdir [file dirname $summary_path]
+    set fd [open $summary_path w]
+    fconfigure $fd -encoding utf-8 -translation lf
+    puts $fd "\{"
+    puts $fd "  \"schemaVersion\": 1,"
+    puts $fd "  \"api\": \"coyote.app-retained-regions/v1\","
+    puts $fd "  \"phase\": [app_link_integrity_json_string $phase],"
+    puts $fd "  \"outcome\": \"[expr {[llength $reasons] == 0 ? {accepted} : {rejected}}]\","
+    puts $fd "  \"reasons\": [app_link_integrity_json_string_array $reasons],"
+    foreach key [lsort [dict keys $metadata]] {
+        puts $fd "  [app_link_integrity_json_string $key]: [app_link_integrity_json_string [dict get $metadata $key]],"
+    }
+    puts $fd "  \"implementedRegions\": [app_link_integrity_json_string_array $rebuilt_paths],"
+    puts $fd "  \"retainedRegions\": \["
+    set count [llength $reference]
+    for {set k 0} {$k < $count} {incr k} {
+        set before [lindex $reference $k]
+        set after [lindex $candidate $k]
+        set identical [expr {[llength [app_link_integrity_compare_retained_regions \
+            [list $before] [list $after]]] == 0}]
+        puts $fd "    \{"
+        puts $fd "      \"path\": [app_link_integrity_json_string [dict get $before path]],"
+        puts $fd "      \"identical\": [app_link_integrity_json_bool $identical],"
+        puts -nonewline $fd "      \"reference\": "
+        app_link_integrity_write_retained_snapshot $fd "      " $before
+        puts $fd ","
+        puts -nonewline $fd "      \"candidate\": "
+        app_link_integrity_write_retained_snapshot $fd "      " $after
+        puts $fd ""
+        puts -nonewline $fd "    \}"
+        if {$k + 1 < $count} { puts $fd "," } else { puts $fd "" }
+    }
+    puts $fd "  \]"
+    puts $fd "\}"
+    close $fd
+    if {[llength $reasons] > 0} {
+        error "Retained application regions differ from the shell: [join $reasons {; }] (report: $summary_path)"
+    }
+}

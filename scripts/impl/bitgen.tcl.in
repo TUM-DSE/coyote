@@ -111,8 +111,20 @@ proc v80_stage_subsystem_firmware {bit_dir build_dir root_dir} {
     }
 }
 
+# Path of an image directory as the generated BIFs refer to it: relative to
+# the build directory (the working directory of Vivado and bootgen).
+proc v80_bif_dir {bit_dir build_dir} {
+    set prefix "[file normalize $build_dir]/"
+    set dir [file normalize $bit_dir]
+    if {[string first $prefix $dir] == 0} {
+        return [string range $dir [string length $prefix] end]
+    }
+    return $dir
+}
+
 proc v80_assemble_device_image {bit_dir build_dir root_dir} {
     upvar #0 cfg cfg
+    set bif_dir [v80_bif_dir $bit_dir $build_dir]
     v80_stage_subsystem_firmware $bit_dir $build_dir $root_dir
 
     # On Versal devices, partial reconfiguration can be done through PCIe/QDMA
@@ -127,18 +139,18 @@ proc v80_assemble_device_image {bit_dir build_dir root_dir} {
 
     set _r5_elf ""
     if {$cfg(en_amc) eq 1} {
-        set _r5_elf "bitstreams/static_files/amc.elf"
+        set _r5_elf "$bif_dir/static_files/amc.elf"
     } elseif {$cfg(en_v80_r5_provider) eq 1} {
-        set _r5_elf "bitstreams/static_files/r5_provider.elf"
+        set _r5_elf "$bif_dir/static_files/r5_provider.elf"
     }
     set _apu_elf ""
     if {$cfg(en_apu) eq 1} {
-        set _apu_elf "bitstreams/static_files/apu.elf"
+        set _apu_elf "$bif_dir/static_files/apu.elf"
     }
 
     if {$_r5_elf ne "" || $_apu_elf ne ""} {
         exec bootgen -arch versal -image "$bit_dir/cyt_top.bif" -w -o "$bit_dir/cyt_top_base.pdi"
-        set _combine_args [list "$bit_dir/cyt_top_combine.bif" "bitstreams/cyt_top_base.pdi"]
+        set _combine_args [list "$bit_dir/cyt_top_combine.bif" "$bif_dir/cyt_top_base.pdi"]
         lappend _combine_args [expr {$_r5_elf ne "" ? $_r5_elf : "-"}]
         if {$_apu_elf ne ""} { lappend _combine_args $_apu_elf }
         exec python fix_bif.py --combine {*}$_combine_args
@@ -213,6 +225,21 @@ if {$cfg(en_pr) eq 0} {
     
     close_project
 } else {
+    # An application that implements only some regions writes images only
+    # for those; the shell's images remain valid for the retained regions,
+    # which must be identical to the shell's.
+    set rebuild_regions {}
+    if {$cfg(build_app) eq 1 && [info exists cfg(app_rebuild_regions)]} {
+        set rebuild_regions $cfg(app_rebuild_regions)
+    }
+    set write_full_image [expr {$cfg(build_app) eq 1 &&
+        [info exists cfg(app_write_full_image)] && $cfg(app_write_full_image) eq 1}]
+    set image_regions {}
+    for {set j 0} {$j < $cfg(n_reg)} {incr j} {
+        if {[llength $rebuild_regions] == 0 || $j in $rebuild_regions} {
+            lappend image_regions $j
+        }
+    }
     if {$cfg(build_app) eq 1 && $cfg(fpga_arch) eq "versal"} {
         set initial_configuration "$cfg(shell_path)/checkpoints/config_0/shell_routed_c0.dcp"
         for {set i 0} {$i < $cfg(n_config)} {incr i} {
@@ -220,11 +247,43 @@ if {$cfg(en_pr) eq 0} {
                 "$dcp_dir/config_$i/shell_routed_c$i.dcp" \
                 "$rprt_dir/config_$i/native_pr_verify.rpt" $cfg(n_reg) ${REQUIRE_PR_VERIFY}
         }
+        if {[llength $rebuild_regions] > 0} {
+            lassign [app_link_integrity_rebuild_partitions $cfg(n_reg) $rebuild_regions] \
+                rebuilt_partitions retained_partitions
+            set retained_scratch "$rprt_dir/config_0/.app_retained_regions"
+            file delete -force $retained_scratch
+            file mkdir $retained_scratch
+            open_checkpoint $initial_configuration
+            set reference_retained [app_link_integrity_capture_retained_regions \
+                $retained_partitions $rebuilt_partitions "$retained_scratch/reference"]
+            close_project
+            open_checkpoint "$dcp_dir/config_0/shell_routed_c0.dcp"
+            set routed_retained [app_link_integrity_capture_retained_regions \
+                $retained_partitions $rebuilt_partitions "$retained_scratch/routed"]
+            close_project
+            app_link_integrity_require_retained_regions \
+                "$rprt_dir/config_0/app_retained_regions_c0.json" routed \
+                [dict create \
+                    referenceCheckpointSha256 [app_link_integrity_sha256_file $initial_configuration] \
+                    candidateCheckpointSha256 [app_link_integrity_sha256_file "$dcp_dir/config_0/shell_routed_c0.dcp"]] \
+                $rebuilt_partitions $reference_retained $routed_retained
+            file delete -force $retained_scratch
+        }
     }
     for {set i 0}  {$i < $cfg(n_config)} {incr i} {
         open_checkpoint "$dcp_dir/config_$i/shell_routed_c$i.dcp"
         file mkdir "$bit_dir/config_$i"
-        for {set j 0}  {$j < $cfg(n_reg)} {incr j} {
+        if {$write_full_image} {
+            # Full device image of this application configuration: static,
+            # shell, and every region's module.
+            set full_dir "$bit_dir/config_$i/full_image"
+            file delete -force $full_dir
+            file mkdir $full_dir
+            write_device_image -force -no_partial_pdifile "$full_dir/cyt_top.pdi"
+            write_debug_probes -force -no_partial_ltxfile "$full_dir/cyt_top.ltx"
+            v80_assemble_device_image $full_dir $build_dir $root_dir
+        }
+        foreach j $image_regions {
             if {$cfg(fpga_arch) eq "ultrascale_plus"} {
                 write_bitstream -force -no_binary_bitfile -bin_file -cell "inst_shell/inst_dynamic/inst_user_wrapper_$j" "$bit_dir/config_$i/vfpga_c$i\_$j.bit"
                 write_debug_probes -quiet -force -cell "inst_shell/inst_dynamic/inst_user_wrapper_$j" "$bit_dir/config_$i/vfpga_c$i\_$j.ltx"
