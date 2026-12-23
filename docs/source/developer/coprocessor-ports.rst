@@ -47,7 +47,8 @@ rebind. Fault and application decouple are explicit interface-epoch aborts:
 ``provider_abort`` qualifies withdrawal of an outstanding provider-stream beat,
 and the application decoupler resets partial application-side AXI-Lite state.
 Buffered packets and split transactions from the aborted epoch are never
-forwarded after recovery. Unbound, incompatible, stale-generation, decoupled,
+forwarded after recovery. This includes an application beat accepted in the
+cycle a provider fault appears. Unbound, incompatible, stale-generation, decoupled,
 reset, and faulted states fail closed. A physical endpoint is exclusive in the
 initial model.
 
