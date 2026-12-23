@@ -1,0 +1,153 @@
+diff -urN a/drivers/misc/coyote-mmio-window.c b/drivers/misc/coyote-mmio-window.c
+--- a/drivers/misc/coyote-mmio-window.c
++++ b/drivers/misc/coyote-mmio-window.c
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Device-memory windows for user space.
++ *
++ * Every "coyote,mmio-window" device tree node becomes a character device,
++ * /dev/<label> (or /dev/mmio-window-<unit address> without a label). mmap()
++ * on it works like /dev/mem: the file offset is the physical address. The
++ * mapping is limited to the node's reg ranges and uses Device-nGnRE
++ * (pgprot_device), the memory type of the kernel's own ioremap(). Without
++ * this driver, user space on arm64 only has /dev/mem and UIO, and both map
++ * addresses outside RAM as Device-nGnRnE (pgprot_noncached), which forbids
++ * early write acknowledgement.
++ *
++ * Accesses keep the Device ordering rules: they are neither merged nor
++ * reordered, but a write may still be in flight when the CPU continues. User
++ * space that needs a write to have completed issues a DSB.
++ */
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++
++struct mmio_window {
++	struct miscdevice misc;
++	unsigned int count;
++	struct resource ranges[];
++};
++
++static int mmio_window_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct mmio_window *window = container_of(file->private_data, struct mmio_window, misc);
++	phys_addr_t start = (phys_addr_t)vma->vm_pgoff << PAGE_SHIFT;
++	size_t size = vma->vm_end - vma->vm_start;
++	unsigned int i;
++
++	if (!(vma->vm_flags & VM_SHARED))
++		return -EINVAL;
++	for (i = 0; i < window->count; i++) {
++		const struct resource *range = &window->ranges[i];
++
++		if (start >= range->start && size <= resource_size(range) &&
++		    start - range->start <= resource_size(range) - size)
++			break;
++	}
++	if (i == window->count)
++		return -EINVAL;
++	vma->vm_page_prot = pgprot_device(vma->vm_page_prot);
++	return io_remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff, size, vma->vm_page_prot);
++}
++
++static const struct file_operations mmio_window_fops = {
++	.owner = THIS_MODULE,
++	.mmap = mmio_window_mmap,
++};
++
++static int mmio_window_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mmio_window *window;
++	const char *label;
++	unsigned int i, count = 0;
++
++	while (platform_get_resource(pdev, IORESOURCE_MEM, count))
++		count++;
++	if (!count)
++		return dev_err_probe(dev, -EINVAL, "no reg ranges\n");
++	window = devm_kzalloc(dev, struct_size(window, ranges, count), GFP_KERNEL);
++	if (!window)
++		return -ENOMEM;
++	window->count = count;
++	for (i = 0; i < count; i++) {
++		struct resource *range = platform_get_resource(pdev, IORESOURCE_MEM, i);
++
++		if (!PAGE_ALIGNED(range->start) || !PAGE_ALIGNED(resource_size(range)))
++			return dev_err_probe(dev, -EINVAL, "range %pR is not page aligned\n", range);
++		window->ranges[i] = *range;
++	}
++	if (of_property_read_string(dev->of_node, "label", &label))
++		label = devm_kasprintf(dev, GFP_KERNEL, "mmio-window-%llx",
++				       (unsigned long long)window->ranges[0].start);
++	else
++		label = devm_kstrdup(dev, label, GFP_KERNEL);
++	if (!label)
++		return -ENOMEM;
++	window->misc.minor = MISC_DYNAMIC_MINOR;
++	window->misc.name = label;
++	window->misc.fops = &mmio_window_fops;
++	window->misc.parent = dev;
++	window->misc.mode = 0600;
++	platform_set_drvdata(pdev, window);
++	return misc_register(&window->misc);
++}
++
++static void mmio_window_remove(struct platform_device *pdev)
++{
++	struct mmio_window *window = platform_get_drvdata(pdev);
++
++	misc_deregister(&window->misc);
++}
++
++static const struct of_device_id mmio_window_of_match[] = {
++	{ .compatible = "coyote,mmio-window" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mmio_window_of_match);
++
++static struct platform_driver mmio_window_driver = {
++	.driver = {
++		.name = "coyote-mmio-window",
++		.of_match_table = mmio_window_of_match,
++	},
++	.probe = mmio_window_probe,
++	.remove = mmio_window_remove,
++};
++module_platform_driver(mmio_window_driver);
++
++MODULE_DESCRIPTION("Device-nGnRE user-space mappings of device tree reg ranges");
++MODULE_LICENSE("GPL");
+diff -urN a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -658,6 +658,16 @@
+ 	  and other networking timing functions. It is used by the synced software to
+ 	  manage the Synchronous Ethernet (SyncE) device.
+ 
++config COYOTE_MMIO_WINDOW
++	tristate "Device-nGnRE user-space windows from device tree reg ranges"
++	depends on OF && MMU
++	help
++	  Exposes the reg ranges of every "coyote,mmio-window" device tree
++	  node as a character device whose mmap() maps them, by physical
++	  address as /dev/mem does, with the kernel's ioremap() memory type
++	  (Device-nGnRE on arm64) instead of /dev/mem's Device-nGnRnE.
++	  Register writes from user space can then be acknowledged early.
++
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+diff -urN a/drivers/misc/Makefile b/drivers/misc/Makefile
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -77,3 +77,4 @@
+ obj-$(CONFIG_XILINX_PUF)	+= xilinx_puf.o
+ rsmu-objs			:= rsmu_cdev.o rsmu_cm.o rsmu_sabre.o
+ obj-$(CONFIG_RSMU)		+= rsmu.o
++obj-$(CONFIG_COYOTE_MMIO_WINDOW)	+= coyote-mmio-window.o
