@@ -332,7 +332,7 @@ set(V80_R5_PROVIDER_FIRMWARE_ABI "coyote-r5-provider-mmio-v1")
 # Direct R5 window onto the co-processor accelerator port (bypasses the provider mailbox).
 # Page 0 holds the identity and scratch registers; page 1 maps the accelerator 1:1.
 set(EN_RPU_DIRECT_CTRL 0 CACHE STRING "Enable the direct R5 control window onto the co-processor accelerator port")
-set(V80_RPU_DIRECT_BASE 2147745792) # 0x80020000
+set(V80_RPU_DIRECT_BASE 2147614720) # 0x80020000
 set(V80_RPU_DIRECT_BYTES 8192)
 
 # Clock uncertainty for HLS synthesis; default 27% since HLS estimates can be different from the actual PnR
