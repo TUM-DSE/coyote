@@ -239,11 +239,13 @@ extern bool en_hmm;
 #define QDMA_H2C_REQ_THROT_REQ_TH_RESET 512U
 #define QDMA_H2C_REQ_THROT_EN_DATA (1U << 18)
 #define QDMA_H2C_REQ_THROT_DATA_TH_MASK 0x3FFFFU
+#define QDMA_H2C_REQ_THROT_DATA_TH_RESET 65536U
 
 // CPM5 H2C read tuning defaults, see the module parameters cpm5_h2c_mrrs and cpm5_h2c_data_thresh in platform/pci_qdma.c
 #define CPM5_H2C_MRRS_DEFAULT 128U
 #define CPM5_H2C_MRRS_LEGACY 512U
-#define CPM5_H2C_DATA_THRESH_DEFAULT 256U
+#define CPM5_H2C_REQ_THRESH_DEFAULT 1U
+#define CPM5_H2C_DATA_THRESH_DEFAULT 0U
 
 /*
  * The mapping of control registers to BARs
