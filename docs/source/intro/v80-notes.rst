@@ -320,6 +320,18 @@ fanout separation, not permission to remove reset timing checks, add false
 paths or delay only one side of an AXI transaction. Integrated synthesis must
 retain the independent drivers before they can be placed near their consumers.
 
+Limiting H2C read data in flight
+--------------------------------
+
+``EN_H2C_INFLIGHT_LIMIT=1`` splits each host-to-card read into chunks of
+``H2C_CHUNK_BYTES`` (a multiple of 64, default 448) and issues the next chunk
+only after the previous one has drained from the QDMA H2C stream. On V80 with
+CPM5 at Gen5x8, reads above about 500 B in flight raised a sticky H2C FIFO
+overflow error (``err_fab`` source 0x53). The limit avoids this at a throughput
+cost. It is off by default and is exported for application builds. It is a
+workaround: the mitigation is verified in simulation only. The chunks form one
+QDMA packet, so applications still see one completion and one TLAST per read.
+
 Independent application reset outputs
 -------------------------------------
 

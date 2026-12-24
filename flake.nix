@@ -26,6 +26,7 @@
           axis-decoupler = check "/tests/axis_decoupler/check.nix";
           local-copies = check "/tests/local_copies/check.nix";
           app-pr-ioctl = check "/tests/reconfig_app/check.nix";
+          h2c-inflight-limit = check "/tests/h2c_inflight_limit/check.nix";
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           driver-module = check "/tests/driver/check.nix";
         }

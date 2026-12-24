@@ -27,7 +27,9 @@
 import lynxTypes::*;
 
 module qdma_rd_wrapper #(
-    parameter integer N_CHAN = 1
+    parameter integer N_CHAN = 1,
+    parameter integer EN_H2C_INFLIGHT_LIMIT = 0,
+    parameter integer H2C_CHUNK_BYTES = 448
 ) (
     input logic         aclk,
     input logic         aresetn,
@@ -65,6 +67,35 @@ end
 // Find active interface and assign to QDMA interface
 dmaIntf dma_rd_actv ();
 logic [N_CHAN_BITS-1:0] actv_idx;
+logic [11:0] actv_qid;
+assign actv_qid = QDMA_RD_QUEUE_START_IDX + actv_idx;
+
+// Descriptor generation: one per request, or one per chunk when EN_H2C_INFLIGHT_LIMIT=1
+logic                  req_ready, cmd_valid, cmd_sop, cmd_eop, data_beat;
+logic [PADDR_BITS-1:0] cmd_addr;
+logic [15:0]           cmd_len;
+logic [11:0]           cmd_qid;
+
+qdma_rd_chunker #(
+    .EN_H2C_INFLIGHT_LIMIT(EN_H2C_INFLIGHT_LIMIT),
+    .H2C_CHUNK_BYTES(H2C_CHUNK_BYTES)
+) inst_qdma_rd_chunker (
+    .aclk(aclk),
+    .aresetn(aresetn),
+    .req_valid(dma_rd_actv.valid),
+    .req_ready(req_ready),
+    .req_paddr(dma_rd_actv.req.paddr),
+    .req_len(dma_rd_actv.req.len),
+    .req_qid(actv_qid),
+    .cmd_valid(cmd_valid),
+    .cmd_ready(m_qdma_h2c_cmd.ready),
+    .cmd_addr(cmd_addr),
+    .cmd_len(cmd_len),
+    .cmd_qid(cmd_qid),
+    .cmd_sop(cmd_sop),
+    .cmd_eop(cmd_eop),
+    .data_beat(data_beat)
+);
 
 // Extract the fields of s_dma_rd to simple logic types so they can be used in the loops below
 logic [N_CHAN-1:0] s_dma_rd_valids;
@@ -116,23 +147,22 @@ always_comb begin
     dma_rd_actv.req             = s_dma_rd_reqs[actv_idx];
     
     // Assign QDMA interfaces
-    m_qdma_h2c_cmd.req.addr     = dma_rd_actv.req.paddr;
-    m_qdma_h2c_cmd.req.len      = dma_rd_actv.req.len[15:0];
+    m_qdma_h2c_cmd.req.addr     = cmd_addr;
+    m_qdma_h2c_cmd.req.len      = cmd_len;
 
     // NOTE: Unlike for writes, using a single queue for reads is sufficient to achieve line rate
     // Additionally, using multiple queues for reads could (?) lead to out-of-order delivery of data
     // Hence, for now, each shell channel maps to a single (but different) QDMA read queue
-    m_qdma_h2c_cmd.req.qid      = QDMA_RD_QUEUE_START_IDX + actv_idx;
+    m_qdma_h2c_cmd.req.qid      = cmd_qid;
 
-    // Set mrkr_req to 1 as we want a completion for every descriptor/command
-    // mrkr_req is only acknowledged when EOP = 1, so each packet is then SOP and EOP
-    m_qdma_h2c_cmd.req.sop      = 1;
-    m_qdma_h2c_cmd.req.eop      = 1;
-    m_qdma_h2c_cmd.req.mrkr_req = 1;
+    // mrkr_req is only acknowledged on EOP, so each packet (request) gets one completion
+    m_qdma_h2c_cmd.req.sop      = cmd_sop;
+    m_qdma_h2c_cmd.req.eop      = cmd_eop;
+    m_qdma_h2c_cmd.req.mrkr_req = cmd_eop;
 
     // Handshake signals
-    m_qdma_h2c_cmd.valid        = dma_rd_actv.valid;
-    dma_rd_actv.ready           = m_qdma_h2c_cmd.ready;
+    m_qdma_h2c_cmd.valid        = cmd_valid;
+    dma_rd_actv.ready           = req_ready;
 
     // Always constant
     m_qdma_h2c_cmd.req.func     = 0;    // Coyote only supports one PF (for now...)
@@ -164,6 +194,9 @@ for (genvar i = 0; i < N_CHAN; i++) begin
     assign dyn_out[i].tkeep   = dyn_out_tkeeps[i];
     assign dyn_out_treadys[i] = dyn_out[i].tready;
 end
+
+// Accepted H2C data beats drain the in-flight chunk (see qdma_rd_chunker)
+assign data_beat = qdma_out.tvalid && qdma_out.tready;
 
 // Route QDMA output to the correct dynamic output channel based on QID
 always_comb begin
