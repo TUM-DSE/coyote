@@ -134,6 +134,7 @@ set(EN_DEBUG_RESET_COPIES ${EN_DEBUG_RESET_COPIES})
 set(EN_APP_RESET_COPIES ${EN_APP_RESET_COPIES})
 set(EN_H2C_INFLIGHT_LIMIT ${EN_H2C_INFLIGHT_LIMIT})
 set(H2C_CHUNK_BYTES ${H2C_CHUNK_BYTES})
+set(H2C_INFLIGHT_BEATS ${H2C_INFLIGHT_BEATS})
 
 # Shell/application interface contract. Build-only service source paths are
 # deliberately not exported; a BUILD_APP consumer needs only compatibility

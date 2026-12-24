@@ -184,6 +184,7 @@ module static_top (
 {% if cnfg.en_h2c_inflight_limit %}
         , .EN_H2C_INFLIGHT_LIMIT(1)
         , .H2C_CHUNK_BYTES({{ cnfg.h2c_chunk_bytes }})
+        , .H2C_INFLIGHT_BEATS({{ cnfg.h2c_inflight_beats }})
 {% endif %}
     ) inst_qdma_rd_wrapper (
         .aclk(xclk),

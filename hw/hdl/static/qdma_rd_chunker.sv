@@ -26,16 +26,19 @@
 
 import lynxTypes::*;
 
-// Splits each H2C read request into QDMA bypass descriptors of at most
-// H2C_CHUNK_BYTES. With EN_H2C_INFLIGHT_LIMIT=1 the next chunk is issued only
-// after every data beat of the previous chunk has left the QDMA H2C stream, so
-// at most one chunk is in flight. Chunks form one SOP..EOP packet (PG347
-// "Internal and Bypass Modes": multi-descriptor packets are fed sequentially),
+// Limits the H2C data in flight at the QDMA read path. A request is split into
+// descriptors of at most H2C_CHUNK_BYTES, each forming part of one SOP..EOP packet
+// (PG347 "Internal and Bypass Modes": multi-descriptor packets are fed sequentially),
 // so the shell still sees one TLAST and one completion per request.
-// With EN_H2C_INFLIGHT_LIMIT=0 the module is a pass-through: one descriptor per request.
+// A descriptor is issued when its ceil(len/64) beats fit in H2C_INFLIGHT_BEATS together
+// with the beats issued but not yet accepted on the QDMA H2C stream. Requests that fit
+// are issued without delay. A beat accepted in the same cycle frees its slot, so the
+// command valid depends combinationally on H2C data acceptance (qdma_out.tready).
+// With EN_H2C_INFLIGHT_LIMIT=0 the module is a pass-through.
 module qdma_rd_chunker #(
     parameter integer EN_H2C_INFLIGHT_LIMIT = 0,
-    parameter integer H2C_CHUNK_BYTES = 448
+    parameter integer H2C_CHUNK_BYTES = 448,
+    parameter integer H2C_INFLIGHT_BEATS = 7
 ) (
     input  logic                    aclk,
     input  logic                    aresetn,
@@ -56,7 +59,7 @@ module qdma_rd_chunker #(
     output logic                    cmd_sop,
     output logic                    cmd_eop,
 
-    // Data beat accepted from the QDMA H2C stream (drains the chunk in flight)
+    // Data beat accepted from the QDMA H2C stream (frees its beat in the budget)
     input  logic                    data_beat
 );
 
@@ -64,57 +67,53 @@ generate
 if (EN_H2C_INFLIGHT_LIMIT != 0) begin : g_limit
     localparam integer BEAT_BYTES = AXI_DATA_BITS/8;
 
-    logic                   hold;       // request accepted, chunks not all issued
-    logic [PADDR_BITS-1:0]  addr;       // next chunk address
-    logic [LEN_BITS-1:0]    rem;        // bytes of the request not yet issued
-    logic [11:0]            qid;
-    logic                   first;      // next chunk is the first of the request
-    logic [9:0]             beats;      // data beats of the issued chunk still to drain
+    logic [10:0]            beats;      // beats issued and not yet accepted on the QDMA H2C stream
+    logic                   hold;       // part of the request is issued; its rest is in h_*
+    logic [PADDR_BITS-1:0]  h_addr;
+    logic [LEN_BITS-1:0]    h_rem;
+    logic [11:0]            h_qid;
 
-    wire                    last = rem <= H2C_CHUNK_BYTES;
-    wire [15:0]             len = last ? rem[15:0] : 16'(H2C_CHUNK_BYTES);
+    // Next descriptor: the rest of a held request, or the arbiter's request
+    wire [PADDR_BITS-1:0]   c_addr = hold ? h_addr : req_paddr;
+    wire [LEN_BITS-1:0]     c_rem  = hold ? h_rem  : req_len;
+    wire [11:0]             c_qid  = hold ? h_qid  : req_qid;
+    wire                    c_last = c_rem <= H2C_CHUNK_BYTES;
+    wire [15:0]             c_len  = c_last ? c_rem[15:0] : 16'(H2C_CHUNK_BYTES);
     // A zero-length request still produces one marker beat
-    wire [9:0]              len_beats = 10'(((len + BEAT_BYTES - 1) / BEAT_BYTES) + (len == 0));
-    wire                    idle = beats == 0;
-    wire                    beat = data_beat && !idle;
+    wire [10:0]             c_beats = 11'(((17'(c_len) + BEAT_BYTES - 1) / BEAT_BYTES) + (c_len == 0));
 
-    assign req_ready = !hold && idle;
-    assign cmd_valid = hold && idle;
-    assign cmd_addr  = addr;
-    assign cmd_len   = len;
-    assign cmd_qid   = qid;
-    assign cmd_sop   = first;
-    assign cmd_eop   = last;
+    wire                    beat = data_beat && beats != 0;
+    // A beat accepted this cycle frees its budget slot in the same cycle
+    wire [10:0]             beats_free = beats - (beat ? 11'd1 : 11'd0);
+    wire                    fits = beats_free + c_beats <= H2C_INFLIGHT_BEATS;
+    wire                    c_valid = (hold || req_valid) && fits;
+    wire                    fire = c_valid && cmd_ready;
+
+    assign cmd_valid = c_valid;
+    assign req_ready = !hold && fire;
+    assign cmd_addr  = c_addr;
+    assign cmd_len   = c_len;
+    assign cmd_qid   = c_qid;
+    assign cmd_sop   = !hold;
+    assign cmd_eop   = c_last;
 
     always_ff @(posedge aclk) begin
         if (aresetn == 1'b0) begin
-            hold  <= 1'b0;
             beats <= 0;
+            hold  <= 1'b0;
         end else begin
-            if (req_valid && req_ready) begin
-                hold  <= 1'b1;
-            end else if (cmd_valid && cmd_ready && last) begin
-                hold  <= 1'b0;
-            end
-
-            if (cmd_valid && cmd_ready) begin
-                beats <= len_beats;
-            end else if (beat) begin
-                beats <= beats - 1;
+            beats <= beats + (fire ? c_beats : 11'd0) - (beat ? 11'd1 : 11'd0);
+            if (fire) begin
+                hold <= !c_last;
             end
         end
     end
 
     always_ff @(posedge aclk) begin
-        if (req_valid && req_ready) begin
-            addr  <= req_paddr;
-            rem   <= req_len;
-            qid   <= req_qid;
-            first <= 1'b1;
-        end else if (cmd_valid && cmd_ready) begin
-            addr  <= addr + len;
-            rem   <= rem - len;
-            first <= 1'b0;
+        if (fire) begin
+            h_addr <= c_addr + c_len;
+            h_rem  <= c_rem - c_len;
+            h_qid  <= c_qid;
         end
     end
 end else begin : g_pass

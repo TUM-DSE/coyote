@@ -323,14 +323,16 @@ retain the independent drivers before they can be placed near their consumers.
 Limiting H2C read data in flight
 --------------------------------
 
-``EN_H2C_INFLIGHT_LIMIT=1`` splits each host-to-card read into chunks of
-``H2C_CHUNK_BYTES`` (a multiple of 64, default 448) and issues the next chunk
-only after the previous one has drained from the QDMA H2C stream. On V80 with
-CPM5 at Gen5x8, reads above about 500 B in flight raised a sticky H2C FIFO
-overflow error (``err_fab`` source 0x53). The limit avoids this at a throughput
-cost. It is off by default and is exported for application builds. It is a
-workaround: the mitigation is verified in simulation only. The chunks form one
-QDMA packet, so applications still see one completion and one TLAST per read.
+``EN_H2C_INFLIGHT_LIMIT`` bounds the host-to-card read data in flight on Versal
+CPM5 H2C streaming. It is on by default for Versal; ``EN_H2C_INFLIGHT_LIMIT=0``
+opts out. Without the limit, H2C reads above about 500 B (8 TL beats) or with
+overlapping completions raised a sticky H2C FIFO overflow error (``err_fab``,
+source 0x53). Requests are split into packets of ``H2C_CHUNK_BYTES`` (default
+448) and at most ``H2C_INFLIGHT_BEATS`` (default 7) 64-byte beats are outstanding.
+A request that fits is issued without delay. Packets keep one completion and
+one TLAST per request. The budget limits outstanding bytes, so streams with long
+QDMA read latency lose throughput; measure this on the target system. The
+mitigation is verified in simulation only.
 
 Independent application reset outputs
 -------------------------------------

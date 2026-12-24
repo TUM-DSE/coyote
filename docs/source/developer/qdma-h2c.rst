@@ -1,14 +1,14 @@
 QDMA host-to-card reads
 =======================
 
-The static ``qdma_rd_wrapper`` maps each Coyote H2C request to one QDMA
-streaming-bypass descriptor and requests a completion marker for that
-command. The descriptor length is the low 16 bits of the request length. By
-default the wrapper does not split oversized requests. With
-``EN_H2C_INFLIGHT_LIMIT=1`` on Versal, each request is split into descriptors of
-``H2C_CHUNK_BYTES`` (default 448) forming one packet, and the next chunk is
-issued only after the previous one has drained, so at most one chunk is in
-flight.
+The static ``qdma_rd_wrapper`` maps each Coyote H2C request to QDMA
+streaming-bypass descriptors and requests a completion marker for each request.
+The descriptor length is the low 16 bits of the request length. On Versal,
+``EN_H2C_INFLIGHT_LIMIT=1`` (the default; ``0`` opts out) splits a request into
+descriptors of at most ``H2C_CHUNK_BYTES`` (default 448) forming one packet. A
+descriptor is issued only when its beats fit in ``H2C_INFLIGHT_BEATS`` (default
+7, 448 B) together with the beats not yet accepted on ``qdma_out``. Without the
+limit, requests are not split.
 
 Host streaming requests are packetized upstream by ``req_parser``. With the
 usual ``PMTU_BYTES`` setting of 4096, a 2 MiB host request becomes 512

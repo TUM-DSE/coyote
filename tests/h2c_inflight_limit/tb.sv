@@ -2,23 +2,35 @@
 // Copyright (c) 2026, Systems Group, ETH Zurich
 `timescale 1ns/1ps
 
-// Drives qdma_rd_wrapper with two channels, a behavioural QDMA H2C stream model
-// (in-order descriptors, packet-level TLAST, marker completion) and random
-// backpressure on the command and both data outputs. Checks the descriptor
-// sequence, the in-flight bound, one completion and one TLAST per request, and
-// byte-exact data. EN=0 is the unchunked negative control: it must fail the bound.
+// Drives qdma_rd_wrapper with two channels, a behavioural QDMA H2C model (in-order
+// descriptors, packet-level TLAST, marker completion, issue-to-data latency) and,
+// optionally, random backpressure. Checks the descriptor sequence, the beat budget,
+// one completion and one TLAST per request, and byte-exact data. Reports cycles.
+//
+// Runtime plusargs (compile-time parameters select the wrapper configuration):
+//   +MODE=0  mixed lengths: fixed list (1, 64, 448, 449, 512, 808, 1024, 4096) plus random
+//   +MODE=1  small records back to back: 64 and 112 B
+//   +MODE=2  large packets on two channels, 448 + 360 B back to back
+//   +MODE=3  back-to-back 64/112/448 B
+//   +MODE=4  back-to-back 448 B
+//   +BP=1    random backpressure on command, data, status and requests (0: none)
+//   +LAT=n   cycles from command acceptance to its first data beat
+//   +BOUND=0 disable the beat-budget check (throughput comparison of EN=0 only)
+// EN=0 is the unchunked negative control: it must fail the beat budget.
 module tb #(
     parameter integer EN = 1,
-    parameter integer CHUNK = 448
+    parameter integer CHUNK = 448,
+    parameter integer BUDGET = 7
 );
   import lynxTypes::*;
 
   localparam integer N = 2;
-  localparam integer NREQ = 16;
+  localparam integer MAXREQ = 128;
   localparam integer MAXLEN = 4096;
 
   typedef struct packed { logic [PADDR_BITS-1:0] paddr; logic [LEN_BITS-1:0] len; } req_t;
   typedef struct packed { logic [63:0] addr; logic [15:0] len; logic [11:0] qid; logic sop, eop, mrkr; } desc_t;
+  typedef struct { desc_t d; int t; } dqe_t;
 
   logic clk = 0, resetn = 0;
   always #5 clk = ~clk;
@@ -29,10 +41,26 @@ module tb #(
   qdmaH2CS src ();
   AXI4S dst [N] ();
 
-  qdma_rd_wrapper #(.N_CHAN(N), .EN_H2C_INFLIGHT_LIMIT(EN), .H2C_CHUNK_BYTES(CHUNK)) dut (
-    clk, resetn, dma, cmd, sts, src, dst);
+  qdma_rd_wrapper #(.N_CHAN(N), .EN_H2C_INFLIGHT_LIMIT(EN), .H2C_CHUNK_BYTES(CHUNK),
+                    .H2C_INFLIGHT_BEATS(BUDGET)) dut (
+    .aclk(clk), .aresetn(resetn), .s_dma_rd(dma), .m_qdma_h2c_cmd(cmd),
+    .s_qdma_h2c_sts(sts), .qdma_out(src), .dyn_out(dst));
 
-  // Byte at address a; the expected payload of every request.
+  int mode = 0, bp = 1, lat = 0, bound = 1, nreq = 16, cyc = 0;
+  int ndesc = 0, max_beats = 0, outb = 0;
+  req_t plan [N][MAXREQ];
+  desc_t exp_desc [$];
+  dqe_t dq [$];
+  logic [11:0] stq [$];
+  int acc [N], dn [N], tlc [N];
+  logic [7:0] rxb [N][MAXLEN + 64];
+  int rxn [N];
+  logic stalled [N];
+  logic [511:0] sdata [N];
+  wire acc_fire [N];
+  logic src_acc = 0;
+
+  // Byte at address a: the expected payload of every request
   function automatic logic [7:0] pat(input logic [63:0] a);
     return 8'(a * 37 + (a >> 8) * 11 + (a >> 16) * 3);
   endfunction
@@ -41,29 +69,24 @@ module tb #(
     $fatal(1, "H2C_INFLIGHT_LIMIT_FAIL: %s", msg);
   endtask
 
-  // Requests per channel: the listed tail and power-of-two sizes, then random lengths.
-  req_t plan [N][NREQ];
-  int fixed_len [8] = '{64, 448, 449, 512, 808, 4096, 1, 448};
-  initial begin
-    for (int c = 0; c < N; c++)
-      for (int k = 0; k < NREQ; k++) begin
-        plan[c][k].len = (k < 8) ? LEN_BITS'(fixed_len[(k + 4*c) % 8]) : LEN_BITS'(1 + $urandom % MAXLEN);
-        plan[c][k].paddr = 44'h0100_0000 + 44'(c) * 44'h10_0000 + 44'($urandom % 32768);
-      end
-  end
+  function automatic int beats_of(input int len);
+    return (len == 0) ? 1 : (len + 63) / 64;
+  endfunction
 
-  // Expected QDMA descriptors, in acceptance order, and the H2C stream model's queue.
-  desc_t exp_desc [$];
-  desc_t dq [$];
-  logic [11:0] stq [$];
-  int ndesc = 0, outstanding = 0, max_out = 0, cyc = 0;
-  int acc [N], dn [N], tlc [N];
-  wire acc_fire [N];
-  logic [7:0] rxb [N][MAXLEN + 64];
-  int rxn [N];
-  logic stalled [N];
-  logic [511:0] sdata [N];
+  function automatic int plan_len(input int c, input int k);
+    int fixed_len [8] = '{64, 448, 449, 512, 808, 4096, 1, 448};
+    int l0 [8] = '{448, 360, 449, 512, 808, 1024, 4096, 1};
+    int l1 [8] = '{360, 448, 1, 4096, 1024, 808, 512, 449};
+    case (mode)
+      1: return (k % 2 == 0) ? 64 : 112;
+      2: return (c == 0) ? l0[k % 8] : l1[k % 8];
+      3: return (k % 3 == 0) ? 64 : ((k % 3 == 1) ? 112 : 448);
+      4: return 448;
+      default: return (k < 8) ? fixed_len[(k + 4*c) % 8] : 1 + $urandom % MAXLEN;
+    endcase
+  endfunction
 
+  // Expected QDMA descriptors for one request, in acceptance order
   task automatic push_desc(input logic [11:0] qid, input logic [PADDR_BITS-1:0] paddr, input int len);
     int off, clen;
     desc_t d;
@@ -83,30 +106,54 @@ module tb #(
     end while (off < len);
   endtask
 
-  // Requesters: hold valid and request stable until accepted.
+  initial begin
+    void'($value$plusargs("MODE=%d", mode));
+    void'($value$plusargs("BP=%d", bp));
+    void'($value$plusargs("LAT=%d", lat));
+    void'($value$plusargs("BOUND=%d", bound));
+    nreq = (mode == 0 || mode == 2) ? ((mode == 0) ? 16 : 8) : ((mode == 4) ? 64 : 96);
+    if (mode == 1) nreq = 64;
+    for (int c = 0; c < N; c++)
+      for (int k = 0; k < nreq; k++) begin
+        plan[c][k].len = LEN_BITS'(plan_len(c, k));
+        plan[c][k].paddr = 44'h0100_0000 + 44'(c) * 44'h10_0000 + 44'($urandom % 32768);
+      end
+    src.tvalid = 0; src.tlast = 0; src.payload = '0;
+    sts.valid = 0; sts.qid = 0; sts.port_id = 0; sts.op = 0; sts.data = 0;
+    cmd.ready = 0;
+    for (int c = 0; c < N; c++) begin acc[c] = 0; dn[c] = 0; tlc[c] = 0; rxn[c] = 0; stalled[c] = 0; end
+    repeat (2) @(posedge clk);
+    resetn = 1;
+  end
+
+  // Requesters: hold valid and the request stable until accepted. With bp=0 the next request follows the handshake directly.
   for (genvar c = 0; c < N; c++) begin : g_ch
     initial begin
       dma[c].valid = 0;
       dma[c].req = '0;
       wait (resetn);
-      for (int k = 0; k < NREQ; k++) begin
+      for (int k = 0; k < nreq; k++) begin
         @(negedge clk);
         dma[c].valid = 1;
         dma[c].req.paddr = plan[c][k].paddr;
         dma[c].req.len = plan[c][k].len;
         do @(posedge clk); while (!dma[c].ready);
-        @(negedge clk);
-        dma[c].valid = 0;
-        repeat ($urandom % 3) @(negedge clk);
+        if (bp != 0) begin
+          @(negedge clk);
+          dma[c].valid = 0;
+          repeat ($urandom % 3) @(negedge clk);
+        end
       end
+      @(negedge clk);
+      dma[c].valid = 0;
     end
-
-    // Dynamic output backpressure
-    always @(negedge clk) dst[c].tready = ($urandom % 3) != 0;
 
     assign acc_fire[c] = dma[c].valid && dma[c].ready;
 
-    // Dynamic-output and completion checks
+    // Dynamic output backpressure
+    always @(negedge clk) dst[c].tready = (bp == 0) || (($urandom % 3) != 0);
+
+    // Dynamic output: stability under stall, byte-exact payload, TLAST, completion
     always @(posedge clk) if (resetn) begin
       if (stalled[c] && (!dst[c].tvalid || dst[c].tdata != sdata[c]))
         fail("dynamic output changed under backpressure");
@@ -136,10 +183,20 @@ module tb #(
     end
   end
 
-  // Requests are accepted, then QDMA commands are checked, in one fixed order per edge:
-  // with the limit off, a request and its command can be accepted on the same edge.
+  // Request acceptance, QDMA command checks and beat budget, data acceptance, and end of test.
   always @(posedge clk) if (resetn) begin
     desc_t d;
+    dqe_t e;
+    cyc++;
+    if (cyc > 300000) fail("timeout");
+
+    // Data beat accepted by the wrapper frees one beat of the budget
+    src_acc = src.tvalid && src.tready;
+    if (src_acc) begin
+      outb--;
+      if (src.tlast) stq.push_back(src.payload.qid);
+    end
+
     for (int c = 0; c < N; c++) if (acc_fire[c]) begin
       push_desc(12'(c + 1), plan[c][acc[c]].paddr, int'(plan[c][acc[c]].len));
       acc[c]++;
@@ -152,41 +209,38 @@ module tb #(
           cmd.req.sop != d.sop || cmd.req.eop != d.eop || cmd.req.mrkr_req != d.mrkr)
         fail($sformatf("descriptor mismatch: addr=%h len=%0d qid=%0d sop=%b eop=%b mrkr=%b",
              cmd.req.addr, cmd.req.len, cmd.req.qid, cmd.req.sop, cmd.req.eop, cmd.req.mrkr_req));
-      // With the limit, a chunk is issued only after the previous one has fully drained.
-      if (EN != 0 && outstanding != 0) fail("next chunk issued before the previous chunk drained");
-      outstanding += cmd.req.len;
-      if (outstanding > max_out) max_out = outstanding;
-      if (outstanding > CHUNK) fail("outstanding H2C bytes exceed H2C_CHUNK_BYTES");
-      dq.push_back(d);
+      outb += beats_of(int'(cmd.req.len));
+      if (outb > max_beats) max_beats = outb;
+      if (bound != 0 && outb > BUDGET) fail("outstanding H2C beats exceed H2C_INFLIGHT_BEATS");
+      e.d = d;
+      e.t = cyc + lat;
+      dq.push_back(e);
       ndesc++;
     end
-  end
 
-  // Command backpressure
-  always @(negedge clk) cmd.ready = ($urandom % 3) != 0;
-
-  // H2C stream: data beats accepted by the wrapper drain outstanding bytes; packet end schedules the completion
-  logic src_acc = 0;
-  always @(posedge clk) if (resetn) begin
-    src_acc = src.tvalid && src.tready;
-    if (src_acc) begin
-      outstanding -= src.payload.zero_byte ? 0 : (src.tlast ? 64 - int'(src.payload.mty) : 64);
-      if (src.tlast) stq.push_back(src.payload.qid);
+    if (acc[0] == nreq && acc[1] == nreq && dn[0] == nreq && dn[1] == nreq &&
+        tlc[0] == nreq && tlc[1] == nreq && exp_desc.size() == 0 && dq.size() == 0 &&
+        stq.size() == 0 && !src.tvalid) begin
+      $display("H2C_INFLIGHT_LIMIT_PASS EN=%0d BUDGET=%0d CHUNK=%0d MODE=%0d BP=%0d LAT=%0d requests=%0d descriptors=%0d max_beats_outstanding=%0d cycles=%0d",
+               EN, BUDGET, CHUNK, mode, bp, lat, 2 * nreq, ndesc, max_beats, cyc);
+      $finish;
     end
   end
 
-  // QDMA model: emit each accepted descriptor as beats of its packet, with random gaps
+  // QDMA model: emit each accepted descriptor's beats in order, after its latency
   desc_t cur;
   logic have_cur = 0;
   int boff;
-  always @(negedge clk) begin
+  always @(negedge clk) if (resetn) begin
     if (!src.tvalid || src_acc) begin
       src.tvalid = 0;
-      if ((have_cur || dq.size() > 0) && ($urandom % 4) != 0) begin
+      if ((have_cur || (dq.size() > 0 && cyc >= dq[0].t)) && (bp == 0 || ($urandom % 4) != 0)) begin
         int nb;
         logic last_in_desc;
+        dqe_t e;
         if (!have_cur) begin
-          cur = dq.pop_front();
+          e = dq.pop_front();
+          cur = e.d;
           have_cur = 1;
           boff = 0;
         end
@@ -206,40 +260,16 @@ module tb #(
     end
   end
 
-  // Status: one completion per packet, after its TLAST was accepted
+  // Command ready and completion status (one pulse per packet, after its TLAST was accepted)
   always @(negedge clk) begin
+    cmd.ready = (bp == 0) || (($urandom % 3) != 0);
     sts.valid = 0;
-    if (stq.size() > 0 && ($urandom % 2) == 0) begin
+    if (stq.size() > 0 && (bp == 0 || ($urandom % 2) == 0)) begin
       sts.valid = 1;
       sts.qid = stq.pop_front();
       sts.port_id = 0;
       sts.op = 8'h1;
       sts.data = 0;
-    end
-  end
-
-  function automatic bit all_done();
-    all_done = exp_desc.size() == 0 && dq.size() == 0 && !have_cur && stq.size() == 0 && !src.tvalid;
-    for (int c = 0; c < N; c++)
-      all_done &= (acc[c] == NREQ && dn[c] == NREQ && tlc[c] == NREQ);
-  endfunction
-
-  initial begin
-    src.tvalid = 0; src.tlast = 0; src.payload = '0;
-    sts.valid = 0; sts.qid = 0; sts.port_id = 0; sts.op = 0; sts.data = 0;
-    cmd.ready = 0;
-    for (int c = 0; c < N; c++) begin acc[c] = 0; dn[c] = 0; tlc[c] = 0; rxn[c] = 0; stalled[c] = 0; end
-    repeat (2) @(posedge clk);
-    resetn = 1;
-  end
-
-  always @(posedge clk) if (resetn) begin
-    cyc++;
-    if (cyc > 200000) fail("timeout");
-    if (all_done()) begin
-      $display("H2C_INFLIGHT_LIMIT_PASS EN=%0d CHUNK=%0d descriptors=%0d max_outstanding=%0d",
-               EN, CHUNK, ndesc, max_out);
-      $finish;
     end
   end
 endmodule

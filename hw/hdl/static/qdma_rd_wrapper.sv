@@ -29,7 +29,8 @@ import lynxTypes::*;
 module qdma_rd_wrapper #(
     parameter integer N_CHAN = 1,
     parameter integer EN_H2C_INFLIGHT_LIMIT = 0,
-    parameter integer H2C_CHUNK_BYTES = 448
+    parameter integer H2C_CHUNK_BYTES = 448,
+    parameter integer H2C_INFLIGHT_BEATS = 7
 ) (
     input logic         aclk,
     input logic         aresetn,
@@ -70,7 +71,7 @@ logic [N_CHAN_BITS-1:0] actv_idx;
 logic [11:0] actv_qid;
 assign actv_qid = QDMA_RD_QUEUE_START_IDX + actv_idx;
 
-// Descriptor generation: one per request, or one per chunk when EN_H2C_INFLIGHT_LIMIT=1
+// Descriptor generation: one per request, or chunked under the H2C in-flight beat budget when EN_H2C_INFLIGHT_LIMIT=1
 logic                  req_ready, cmd_valid, cmd_sop, cmd_eop, data_beat;
 logic [PADDR_BITS-1:0] cmd_addr;
 logic [15:0]           cmd_len;
@@ -78,7 +79,8 @@ logic [11:0]           cmd_qid;
 
 qdma_rd_chunker #(
     .EN_H2C_INFLIGHT_LIMIT(EN_H2C_INFLIGHT_LIMIT),
-    .H2C_CHUNK_BYTES(H2C_CHUNK_BYTES)
+    .H2C_CHUNK_BYTES(H2C_CHUNK_BYTES),
+    .H2C_INFLIGHT_BEATS(H2C_INFLIGHT_BEATS)
 ) inst_qdma_rd_chunker (
     .aclk(aclk),
     .aresetn(aresetn),
@@ -162,7 +164,6 @@ always_comb begin
 
     // Handshake signals
     m_qdma_h2c_cmd.valid        = cmd_valid;
-    dma_rd_actv.ready           = req_ready;
 
     // Always constant
     m_qdma_h2c_cmd.req.func     = 0;    // Coyote only supports one PF (for now...)
@@ -195,7 +196,10 @@ for (genvar i = 0; i < N_CHAN; i++) begin
     assign dyn_out_treadys[i] = dyn_out[i].tready;
 end
 
-// Accepted H2C data beats drain the in-flight chunk (see qdma_rd_chunker)
+// Request acceptance as a continuous assign: XSim 2025.1 did not propagate an always_comb update of this interface member
+assign dma_rd_actv.ready = req_ready;
+
+// Accepted H2C data beats free their slot in the in-flight beat budget (see qdma_rd_chunker)
 assign data_beat = qdma_out.tvalid && qdma_out.tready;
 
 // Route QDMA output to the correct dynamic output channel based on QID
