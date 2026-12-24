@@ -184,6 +184,7 @@ module coprocessor_port_gateway #(
     logic [1:0] skid_count_next;
     logic skid_open_next;
     logic send_tvalid;
+    logic send_head_ready;
     logic send_tready;
     logic [STREAM_DATA_BITS-1:0] send_tdata;
     logic [STREAM_DATA_BITS/8-1:0] send_tkeep;
@@ -445,7 +446,7 @@ module coprocessor_port_gateway #(
     end
 
     always_comb begin
-        send_tready = 1'b0;
+        send_head_ready = 1'b0;
         application_recv_tdata = recv_buffer_data;
         application_recv_tkeep = recv_buffer_keep;
         application_recv_tid = recv_buffer_id;
@@ -473,10 +474,11 @@ module coprocessor_port_gateway #(
 
         // Packet boundaries under quiesce are enforced where the application
         // hands beats to the input buffer; beats already buffered drain.
-        if (selected_valid && !packet_fault && !application_decoupled &&
+        // Decouple is applied in send_tready and by the input buffer flush.
+        if (selected_valid && !packet_fault &&
             (binding_state == STATE_READY || binding_state == STATE_QUIESCING) &&
             !send_buffer_valid) begin
-            send_tready = 1'b1;
+            send_head_ready = 1'b1;
         end
 
         // A provider may have several complete responses committed before the
@@ -510,16 +512,19 @@ module coprocessor_port_gateway #(
     assign send_tkeep = skid_keep[0];
     assign send_tid = skid_id[0];
     assign send_tlast = skid_last[0];
+    assign send_tready = send_head_ready && !application_decoupled;
     assign application_send_accept = send_tvalid && send_tready;
     assign application_send_keep_valid = valid_keep(send_tkeep, send_tlast);
 
     // application_send_tready is registered: skid_ready holds the next-cycle
-    // admission decision. Decouple still gates it combinationally. Buffered
-    // beats are discarded on a binding fault, like the send buffer, so a beat
-    // accepted in the cycle a fault appears is never forwarded.
-    assign application_send_tready = skid_ready && !application_decoupled;
-    assign skid_push = application_send_tvalid && application_send_tready;
-    assign skid_pop = application_send_accept;
+    // admission decision, so it falls one cycle after a fault or decouple.
+    // Buffered beats are discarded on a binding fault or decouple, like the
+    // send buffer, so a beat accepted in that cycle is never forwarded. The
+    // flush overrides push and pop, which keeps decouple off the payload
+    // enables.
+    assign application_send_tready = skid_ready;
+    assign skid_push = application_send_tvalid && skid_ready;
+    assign skid_pop = send_tvalid && send_head_ready;
     assign skid_flush = binding_fault_event || binding_state == STATE_FAULTED ||
                         application_decoupled;
     assign skid_slot = skid_count == 2'd2 || (skid_count == 2'd1 && !skid_pop);
@@ -1013,10 +1018,16 @@ module coprocessor_port_gateway #(
 
     property no_new_application_stream_when_unavailable;
         @(posedge aclk) disable iff (!aresetn)
-        (binding_state == STATE_UNBOUND || binding_state == STATE_FAULTED || application_decoupled)
+        (binding_state == STATE_UNBOUND || binding_state == STATE_FAULTED)
         |-> !application_send_tready;
     endproperty
     assert property(no_new_application_stream_when_unavailable);
+
+    property no_application_stream_after_decouple;
+        @(posedge aclk) disable iff (!aresetn)
+        application_decoupled |=> !application_send_tready;
+    endproperty
+    assert property(no_application_stream_after_decouple);
 
     property stable_provider_stream_under_backpressure;
         @(posedge aclk) disable iff (!aresetn || binding_fault_event || binding_state == STATE_FAULTED)

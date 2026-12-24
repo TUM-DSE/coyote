@@ -198,11 +198,15 @@ module coprocessor_port_gateway_tb;
     // Log of provider 1 send handshakes, checked by the buffered-send tests.
     integer send_log_count;
     logic [STREAM_DATA_BITS-1:0] send_log [0:255];
+    logic [STREAM_DATA_BITS/8-1:0] send_log_keep [0:255];
+    logic send_log_last [0:255];
     always @(posedge aclk) begin
         if (!aresetn) begin
             send_log_count <= 0;
         end else if (provider_send_tvalid[1] && provider_send_tready[1]) begin
             send_log[send_log_count[7:0]] <= provider_send_tdata[1];
+            send_log_keep[send_log_count[7:0]] <= provider_send_tkeep[1];
+            send_log_last[send_log_count[7:0]] <= provider_send_tlast[1];
             send_log_count <= send_log_count + 1;
         end
     end
@@ -257,6 +261,55 @@ module coprocessor_port_gateway_tb;
         end
         application_send_tvalid = 1'b0;
         check_send_log(start, base, beats);
+    endtask
+
+    // Stream one packet with pseudo-random gaps on the application side
+    // (AXI-compliant: a beat is held until accepted) and pseudo-random
+    // provider backpressure; data, keep and last must arrive exactly once
+    // and in order.
+    task automatic stream_packet_exact(
+        input logic [STREAM_DATA_BITS-1:0] base,
+        input integer beats,
+        input logic [31:0] seed
+    );
+        integer accepted;
+        integer start;
+        logic [31:0] lfsr;
+        logic [STREAM_DATA_BITS/8-1:0] last_keep;
+        logic taken;
+        accepted = 0;
+        taken = 1'b0;
+        lfsr = seed;
+        last_keep = {(STREAM_DATA_BITS/8){1'b1}} >> seed[2:0];
+        @(negedge aclk);
+        start = send_log_count;
+        for (integer cycle = 0; cycle < 40 * beats && send_log_count - start < beats;
+             cycle = cycle + 1) begin
+            lfsr = lfsr * 32'd1103515245 + 32'd12345;
+            provider_send_tready[1] = lfsr[19:16] > 4'd5;
+            if (!application_send_tvalid || taken) begin
+                application_send_tvalid = accepted < beats && lfsr[23:20] > 4'd3;
+            end
+            application_send_tdata = base + STREAM_DATA_BITS'(accepted);
+            application_send_tkeep = accepted == beats - 1 ? last_keep : '1;
+            application_send_tid = 4'h4;
+            application_send_tlast = accepted == beats - 1;
+            #1;
+            taken = application_send_tvalid && application_send_tready;
+            if (taken) begin
+                accepted = accepted + 1;
+            end
+            @(negedge aclk);
+        end
+        application_send_tvalid = 1'b0;
+        provider_send_tready[1] = 1'b1;
+        check_send_log(start, base, beats);
+        for (integer index = 0; index < beats; index = index + 1) begin
+            if (send_log_keep[(start + index) % 256] !== (index == beats - 1 ? last_keep : '1) ||
+                send_log_last[(start + index) % 256] !== (index == beats - 1)) begin
+                $fatal(1, "send beat %0d keep/last corrupted", index);
+            end
+        end
     endtask
 
     // Stall the provider and offer beats until the send path stops accepting
@@ -1047,12 +1100,76 @@ module coprocessor_port_gateway_tb;
         issue_command(3'd2, 0, binding_generation, 0, 4'd0);
         issue_command(3'd3, 0, binding_generation, 0, 4'd0);
 
+        // Decouple asserted and released in the middle of a backpressured
+        // packet. Send tready is registered, so it may stay high in the first
+        // decouple cycle; that beat and every buffered beat are discarded.
+        // Only a prefix of the beats accepted before decouple reaches the
+        // provider, and after recovery the next packets arrive byte-exact.
+        for (integer variant = 0; variant < 3; variant = variant + 1) begin
+            integer accepted;
+            integer accepted_before;
+            integer decouple_cycle;
+            integer start;
+            issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+            stream_packet_exact(64'h6000 + 64'(variant) * 64'h100, 4, 32'(variant) + 32'd7);
+            accepted = 0;
+            accepted_before = 0;
+            decouple_cycle = -1;
+            @(negedge aclk);
+            start = send_log_count;
+            for (integer cycle = 0; cycle < 40; cycle = cycle + 1) begin
+                provider_send_tready[1] = variant == 0 ? 1'b1 : (variant == 1 ? 1'b0 : cycle[0]);
+                // Assert decouple inside a packet in a cycle where tready is
+                // high, so a beat is handshaken in the decouple cycle itself.
+                if (decouple_cycle < 0 && cycle >= (variant == 1 ? 1 : 6) && accepted % 4 != 0 &&
+                    application_send_tready) begin
+                    application_decoupled = 1'b1;
+                    decouple_cycle = cycle;
+                    accepted_before = accepted;
+                end
+                if (decouple_cycle >= 0 && cycle == decouple_cycle + 4) begin
+                    application_decoupled = 1'b0;
+                end
+                application_send_tvalid = 1'b1;
+                application_send_tdata = 64'h7000 + STREAM_DATA_BITS'(accepted);
+                application_send_tkeep = '1;
+                application_send_tid = 4'h4;
+                application_send_tlast = accepted % 4 == 3;
+                #1;
+                if (decouple_cycle >= 0 && cycle > decouple_cycle && application_send_tready) begin
+                    $fatal(1, "send tready high after decouple");
+                end
+                if (application_send_tready) begin
+                    accepted = accepted + 1;
+                end
+                @(negedge aclk);
+            end
+            application_send_tvalid = 1'b0;
+            provider_send_tready[1] = 1'b1;
+            if (decouple_cycle < 0 || accepted != accepted_before + 1) begin
+                $fatal(1, "decouple cycle did not handshake a beat (variant %0d)", variant);
+            end
+            if (binding_state != 4 || provider_send_tvalid != '0 || !streams_idle) begin
+                $fatal(1, "decouple did not abort the stream epoch");
+            end
+            if (send_log_count - start > accepted_before) begin
+                $fatal(1, "beat accepted in or after the decouple cycle was forwarded");
+            end
+            check_send_log(start, 64'h7000, send_log_count - start);
+            issue_command(3'd4, 0, binding_generation, 0, 4'd0);
+            issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+            stream_packet_exact(64'h8000 + 64'(variant) * 64'h100, 3, 32'(variant) + 32'd3);
+            stream_packet_exact(64'h9000 + 64'(variant) * 64'h100, 1, 32'(variant) + 32'd5);
+            issue_command(3'd2, 0, binding_generation, 0, 4'd0);
+            issue_command(3'd3, 0, binding_generation, 0, 4'd0);
+        end
+
         $display("COPROCESSOR_PORT_GATEWAY_PASS");
         $finish;
     end
 
     initial begin
-        #20000;
+        #60000;
         $fatal(1, "timeout");
     end
 endmodule

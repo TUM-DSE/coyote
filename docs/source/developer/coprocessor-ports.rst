@@ -49,14 +49,15 @@ interface-epoch aborts: ``provider_abort`` qualifies withdrawal of an
 outstanding provider-stream beat, and the application decoupler resets partial
 application-side AXI-Lite state. Buffered packets and split transactions from
 the aborted epoch are never forwarded after recovery. This includes a beat
-handshaken on either stream in the cycle a fault appears. Unbound,
+handshaken on either stream in the cycle a fault or decouple appears. Unbound,
 incompatible, stale-generation, decoupled, reset, and faulted states fail
 closed. A physical endpoint is exclusive in the initial model.
 
 Signals toward the application are driven from gateway registers. The send
 stream passes through a two-entry input buffer with a registered ``tready``,
 which adds one cycle of latency and keeps ``tready`` low for one cycle after a
-binding command. MMIO responses are registered before they reach the provider
+binding command. ``tready`` falls one cycle after decouple; the beat taken in
+that cycle is discarded. MMIO responses are registered before they reach the provider
 (one cycle), and the R5 provider registers ``coprocessor_status`` (one cycle
 behind the binding state).
 
