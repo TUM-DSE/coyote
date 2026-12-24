@@ -10,6 +10,7 @@ trap 'rm -rf "$work_dir"' EXIT
 verilator --binary --timing --assert --top-module tb -Wno-fatal \
   --Mdir "$work_dir/obj_dir" \
   "$test_dir/qdma_rd_test_pkg.sv" \
+  "$src/hw/hdl/static/qdma_rd_chunker.sv" \
   "$rtl" \
   "$test_dir/qdma_rd_wrapper_tb.sv"
 "$work_dir/obj_dir/Vtb"
