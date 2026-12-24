@@ -320,6 +320,36 @@ fanout separation, not permission to remove reset timing checks, add false
 paths or delay only one side of an AXI transaction. Integrated synthesis must
 retain the independent drivers before they can be placed near their consumers.
 
+Limiting H2C read data in flight
+--------------------------------
+
+``EN_H2C_INFLIGHT_LIMIT`` bounds the host-to-card read data in flight on Versal
+CPM5 H2C streaming. It is on by default for Versal; ``EN_H2C_INFLIGHT_LIMIT=0``
+opts out. Without the limit, H2C reads above about 500 B (8 TL beats) or with
+overlapping completions raised a sticky H2C FIFO overflow error (``err_fab``,
+source 0x53). Requests are split into packets of ``H2C_CHUNK_BYTES`` (default
+448) and at most ``H2C_INFLIGHT_BEATS`` (default 7) 64-byte beats are outstanding.
+A request that fits is issued without delay. Packets keep one completion and
+one TLAST per request. The mitigation is verified in simulation only.
+
+Throughput cost. The budget caps outstanding H2C data at 448 B, so a single
+H2C stream sustains about 448 B per QDMA read round trip. Simulation, with
+no backpressure and the descriptor issued the cycle it is accepted:
+
+=========================================  ===============  ===============
+Plan (cycles, limit off / on)              Verilator        XSim
+=========================================  ===============  ===============
+64/112 B back to back                      195 / 196        195 / 195
+64/112/448 B back to back                  643 / 644        643 / 643
+448 B back to back                         899 / 900        899 / 899
+64/112 B, 250-cycle QDMA latency (model)   445 / 8040       445 / 8040
+448 B, 250-cycle QDMA latency (model)      1149 / 32900     1149 / 32899
+=========================================  ===============  ===============
+
+The 250-cycle latency is an illustrative model parameter, not a measurement.
+Hardware read latency decides the real cost. A follow-up may raise the budget
+if hardware shows that overlapping small packets are safe.
+
 Independent application reset outputs
 -------------------------------------
 

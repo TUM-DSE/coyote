@@ -219,6 +219,9 @@ set cfg(en_user_host_output_reg) ${EN_USER_HOST_OUTPUT_REG}
 set cfg(en_user_host_forward) ${EN_USER_HOST_FORWARD}
 set cfg(en_debug_reset_copies)   ${EN_DEBUG_RESET_COPIES}
 set cfg(en_app_reset_copies)     ${EN_APP_RESET_COPIES}
+set cfg(en_h2c_inflight_limit)  ${EN_H2C_INFLIGHT_LIMIT}
+set cfg(h2c_chunk_bytes)        ${H2C_CHUNK_BYTES}
+set cfg(h2c_inflight_beats)      ${H2C_INFLIGHT_BEATS}
 set cfg(en_xterm)               ${EN_XTERM}
 set cfg(sim_clock_period)       ${SIM_CLOCK_PERIOD}
 set cfg(data_dest_bits)         ${DATA_DEST_BITS}
