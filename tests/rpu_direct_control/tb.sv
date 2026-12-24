@@ -273,6 +273,11 @@ module tb;
         check(dut_vf.regs[2] == 64'hCAFE_0000_0001_2345, "accelerator high-lane data");
         r5_op(1, ACC + 64'h20, 32'h0000_FFFF, 4'h3, v32, s2);
         check(dut_vf.regs[4] == 64'h0000_0000_0000_FFFF, "16-bit strobe write");
+        // Instruction-style store: a low-word store (one access, strobes 0x0F) leaves a nonzero high word unchanged.
+        r5_op(1, ACC + 64'h34, 32'h5555_0000, 4'hF, v32, s2);
+        r5_op(1, ACC + 64'h30, 32'h0000_0777, 4'hF, v32, s2);
+        check(dut_vf.regs[6] == 64'h5555_0000_0000_0777 && dut_vf.wcount[6] == 2,
+              "low-word store keeps the high word and is one access");
         r5_op(0, ACC + 64'h10, 0, 4'hF, v32, s2);
         check(v32 == 32'h0001_2345 && s2 == 2'b00, "accelerator low-lane read");
         r5_op(0, ACC + 64'h14, 0, 4'hF, v32, s2);
