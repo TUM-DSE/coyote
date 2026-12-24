@@ -152,6 +152,9 @@ module r5_coprocessor_provider_stack #(
     logic streams_idle;
     logic mmio_idle;
     logic stale_response_fault;
+    logic [2:0] binding_state;
+    logic [15:0] binding_endpoint;
+    logic [31:0] binding_generation;
 
     // These limits are part of the exported provider capability and must match
     // the provider metadata used by the dynamic-layer build.
@@ -260,8 +263,8 @@ module r5_coprocessor_provider_stack #(
         .application_mmio_rresp(application_mmio_rresp),
         .application_mmio_rvalid(application_mmio_rvalid),
         .application_mmio_rready(application_mmio_rready),
-        .binding_state(status_state), .binding_endpoint(status_endpoint),
-        .binding_generation(status_generation), .streams_idle(streams_idle),
+        .binding_state(binding_state), .binding_endpoint(binding_endpoint),
+        .binding_generation(binding_generation), .streams_idle(streams_idle),
         .mmio_idle(mmio_idle), .stale_response_fault(stale_response_fault)
     );
 
@@ -271,8 +274,8 @@ module r5_coprocessor_provider_stack #(
         .provider_idle(provider_idle), .provider_fault(provider_fault),
         .provider_generation(endpoint_generation),
         .firmware_runtime_abi(firmware_runtime_abi), .firmware_abi_id(firmware_abi_id),
-        .firmware_image_identity(firmware_image_identity), .binding_state(status_state),
-        .binding_endpoint(status_endpoint), .binding_generation(status_generation),
+        .firmware_image_identity(firmware_image_identity), .binding_state(binding_state),
+        .binding_endpoint(binding_endpoint), .binding_generation(binding_generation),
         .application_decoupled(application_decoupled), .streams_idle(streams_idle), .mmio_idle(mmio_idle),
         .stale_response_fault(stale_response_fault),
         .command_valid(command_valid), .command_ready(command_ready),
@@ -293,11 +296,26 @@ module r5_coprocessor_provider_stack #(
         .s_axi_rready(control_rready)
     );
 
-    always_comb begin
-        status_bound = status_state != 3'd0;
-        status_ready = status_state == 3'd1 && provider_healthy;
-        status_fault = status_state == 3'd4 || provider_fault || stale_response_fault;
-        status_quiesced = status_state == 3'd3;
-        status_idle = streams_idle && mmio_idle && provider_idle;
+    // The application-facing status is registered, one cycle behind the gateway.
+    always_ff @(posedge aclk) begin
+        if (!aresetn) begin
+            status_bound <= 1'b0;
+            status_ready <= 1'b0;
+            status_fault <= 1'b0;
+            status_quiesced <= 1'b0;
+            status_idle <= 1'b0;
+            status_state <= '0;
+            status_endpoint <= '0;
+            status_generation <= '0;
+        end else begin
+            status_bound <= binding_state != 3'd0;
+            status_ready <= binding_state == 3'd1 && provider_healthy;
+            status_fault <= binding_state == 3'd4 || provider_fault || stale_response_fault;
+            status_quiesced <= binding_state == 3'd3;
+            status_idle <= streams_idle && mmio_idle && provider_idle;
+            status_state <= binding_state;
+            status_endpoint <= binding_endpoint;
+            status_generation <= binding_generation;
+        end
     end
 endmodule

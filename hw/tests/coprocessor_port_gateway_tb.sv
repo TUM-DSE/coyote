@@ -195,6 +195,153 @@ module coprocessor_port_gateway_tb;
         end
     end
 
+    // Log of provider 1 send handshakes, checked by the buffered-send tests.
+    integer send_log_count;
+    logic [STREAM_DATA_BITS-1:0] send_log [0:255];
+    logic [STREAM_DATA_BITS/8-1:0] send_log_keep [0:255];
+    logic send_log_last [0:255];
+    always @(posedge aclk) begin
+        if (!aresetn) begin
+            send_log_count <= 0;
+        end else if (provider_send_tvalid[1] && provider_send_tready[1]) begin
+            send_log[send_log_count[7:0]] <= provider_send_tdata[1];
+            send_log_keep[send_log_count[7:0]] <= provider_send_tkeep[1];
+            send_log_last[send_log_count[7:0]] <= provider_send_tlast[1];
+            send_log_count <= send_log_count + 1;
+        end
+    end
+
+    task automatic check_send_log(
+        input integer start,
+        input logic [STREAM_DATA_BITS-1:0] base,
+        input integer beats
+    );
+        if (send_log_count - start != beats) begin
+            $fatal(1, "send path delivered %0d beats, expected %0d", send_log_count - start, beats);
+        end
+        for (integer index = 0; index < beats; index = index + 1) begin
+            if (send_log[(start + index) % 256] !== base + STREAM_DATA_BITS'(index)) begin
+                $fatal(1, "send beat %0d lost, duplicated or reordered", index);
+            end
+        end
+    endtask
+
+    // Offer `beats` beats of one packet while the provider stalls for
+    // `stall` cycles; require exactly `buffered` accepted during the stall.
+    task automatic stream_packet(
+        input integer provider,
+        input logic [STREAM_DATA_BITS-1:0] base,
+        input integer beats,
+        input integer stall,
+        input integer buffered
+    );
+        integer accepted;
+        integer start;
+        accepted = 0;
+        @(negedge aclk);
+        start = send_log_count;
+        provider_send_tready[provider] = stall == 0;
+        for (integer cycle = 0; cycle < 64 && send_log_count - start < beats; cycle = cycle + 1) begin
+            if (cycle == stall) begin
+                if (stall != 0 && (accepted != buffered || application_send_tready)) begin
+                    $fatal(1, "send path buffered %0d beats, expected %0d", accepted, buffered);
+                end
+                provider_send_tready[provider] = 1'b1;
+            end
+            application_send_tvalid = accepted < beats;
+            application_send_tdata = base + STREAM_DATA_BITS'(accepted);
+            application_send_tkeep = '1;
+            application_send_tid = 4'h4;
+            application_send_tlast = accepted == beats - 1;
+            #1;
+            if (application_send_tvalid && application_send_tready) begin
+                accepted = accepted + 1;
+            end
+            @(negedge aclk);
+        end
+        application_send_tvalid = 1'b0;
+        check_send_log(start, base, beats);
+    endtask
+
+    // Stream one packet with pseudo-random gaps on the application side
+    // (AXI-compliant: a beat is held until accepted) and pseudo-random
+    // provider backpressure; data, keep and last must arrive exactly once
+    // and in order.
+    task automatic stream_packet_exact(
+        input logic [STREAM_DATA_BITS-1:0] base,
+        input integer beats,
+        input logic [31:0] seed
+    );
+        integer accepted;
+        integer start;
+        logic [31:0] lfsr;
+        logic [STREAM_DATA_BITS/8-1:0] last_keep;
+        logic taken;
+        accepted = 0;
+        taken = 1'b0;
+        lfsr = seed;
+        last_keep = {(STREAM_DATA_BITS/8){1'b1}} >> seed[2:0];
+        @(negedge aclk);
+        start = send_log_count;
+        for (integer cycle = 0; cycle < 40 * beats && send_log_count - start < beats;
+             cycle = cycle + 1) begin
+            lfsr = lfsr * 32'd1103515245 + 32'd12345;
+            provider_send_tready[1] = lfsr[19:16] > 4'd5;
+            if (!application_send_tvalid || taken) begin
+                application_send_tvalid = accepted < beats && lfsr[23:20] > 4'd3;
+            end
+            application_send_tdata = base + STREAM_DATA_BITS'(accepted);
+            application_send_tkeep = accepted == beats - 1 ? last_keep : '1;
+            application_send_tid = 4'h4;
+            application_send_tlast = accepted == beats - 1;
+            #1;
+            taken = application_send_tvalid && application_send_tready;
+            if (taken) begin
+                accepted = accepted + 1;
+            end
+            @(negedge aclk);
+        end
+        application_send_tvalid = 1'b0;
+        provider_send_tready[1] = 1'b1;
+        check_send_log(start, base, beats);
+        for (integer index = 0; index < beats; index = index + 1) begin
+            if (send_log_keep[(start + index) % 256] !== (index == beats - 1 ? last_keep : '1) ||
+                send_log_last[(start + index) % 256] !== (index == beats - 1)) begin
+                $fatal(1, "send beat %0d keep/last corrupted", index);
+            end
+        end
+    endtask
+
+    // Stall the provider and offer beats until the send path stops accepting
+    // (three beats: base, base+1 closing a packet when first_packet_beats is
+    // 2, ...). The first beat ends up presented to the provider.
+    task automatic fill_send_path(
+        input integer provider,
+        input logic [STREAM_DATA_BITS-1:0] base,
+        input integer first_packet_beats
+    );
+        integer accepted;
+        accepted = 0;
+        @(negedge aclk);
+        provider_send_tready[provider] = 1'b0;
+        for (integer cycle = 0; cycle < 10; cycle = cycle + 1) begin
+            application_send_tvalid = accepted < 3;
+            application_send_tdata = base + STREAM_DATA_BITS'(accepted);
+            application_send_tkeep = '1;
+            application_send_tid = 4'h2;
+            application_send_tlast = accepted == first_packet_beats - 1;
+            #1;
+            if (application_send_tvalid && application_send_tready) begin
+                accepted = accepted + 1;
+            end
+            @(negedge aclk);
+        end
+        application_send_tvalid = 1'b0;
+        if (accepted != 3 || !provider_send_tvalid[provider]) begin
+            $fatal(1, "send path did not buffer three beats");
+        end
+    endtask
+
     task automatic issue_command(
         input logic [2:0] opcode,
         input logic [ENDPOINT_BITS-1:0] endpoint,
@@ -222,6 +369,19 @@ module coprocessor_port_gateway_tb;
         response_ready = 1'b0;
     endtask
 
+    // The send path is buffered; wait for an accepted beat to reach the provider.
+    task automatic wait_provider_send(input integer provider);
+        integer cycles;
+        cycles = 0;
+        while (!provider_send_tvalid[provider]) begin
+            if (cycles == 8) begin
+                $fatal(1, "accepted application beat did not reach the provider");
+            end
+            cycles = cycles + 1;
+            @(negedge aclk);
+        end
+    endtask
+
     task automatic send_application_beat(
         input logic [STREAM_DATA_BITS-1:0] data,
         input logic last,
@@ -236,8 +396,8 @@ module coprocessor_port_gateway_tb;
         do @(posedge aclk); while (!application_send_tready);
         @(negedge aclk);
         application_send_tvalid = 1'b0;
-        if (!provider_send_tvalid[expected_provider] ||
-            provider_send_tdata[expected_provider] !== data ||
+        wait_provider_send(expected_provider);
+        if (provider_send_tdata[expected_provider] !== data ||
             provider_send_tlast[expected_provider] !== last) begin
             $fatal(1, "application packet routed incorrectly");
         end
@@ -257,8 +417,8 @@ module coprocessor_port_gateway_tb;
         do @(posedge aclk); while (!application_send_tready);
         @(negedge aclk);
         application_send_tvalid = 1'b0;
-        if (!provider_send_tvalid[expected_provider] ||
-            provider_send_tdata[expected_provider] !== data ||
+        wait_provider_send(expected_provider);
+        if (provider_send_tdata[expected_provider] !== data ||
             provider_send_tkeep[expected_provider] !== keep ||
             provider_send_tlast[expected_provider] !== 1'b1) begin
             $fatal(1, "application partial keep routed incorrectly");
@@ -281,6 +441,7 @@ module coprocessor_port_gateway_tb;
         do @(posedge aclk); while (!application_send_tready);
         @(negedge aclk);
         application_send_tvalid = 1'b0;
+        wait_provider_send(expected_provider);
         stall_cycles = 0;
         while (provider_send_tvalid[expected_provider]) begin
             if (provider_send_tdata[expected_provider] !== data ||
@@ -449,6 +610,8 @@ module coprocessor_port_gateway_tb;
         @(negedge aclk);
         provider_mmio_bready[source] = 1'b0;
     endtask
+
+    integer quiesce_log_start;
 
     initial begin
         application_decoupled = 1'b0;
@@ -764,7 +927,7 @@ module coprocessor_port_gateway_tb;
             $fatal(1, "unexpected generation before invalid application keep test");
         end
         send_invalid_application_beat(64'h88aa, 8'b1010_1111);
-        repeat (2) @(posedge aclk);
+        repeat (4) @(posedge aclk);
         if (binding_state != 4 || provider_send_tvalid != '0 || !streams_idle) begin
             $fatal(1, "invalid application keep did not fault without publication");
         end
@@ -781,12 +944,232 @@ module coprocessor_port_gateway_tb;
         end
         issue_command(3'd4, 0, 8'd10, 0, 4'd0);
 
+        // Beats offered in either direction in the cycle a provider fault
+        // appears are never published, even if they were handshaken.
+        issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+        repeat (2) @(negedge aclk);
+        application_send_tdata = 64'h7a17;
+        application_send_tkeep = '1;
+        application_send_tid = 4'h3;
+        application_send_tlast = 1'b1;
+        application_send_tvalid = 1'b1;
+        provider_recv_tdata[1] = 64'h7b18;
+        provider_recv_tkeep[1] = '1;
+        provider_recv_tlast[1] = 1'b1;
+        provider_recv_generation[1] = binding_generation;
+        provider_recv_tvalid[1] = 1'b1;
+        provider_fault[1] = 1'b1;
+        #1;
+        if (!provider_abort[1] || command_ready) begin
+            $fatal(1, "fault cycle did not abort the provider epoch");
+        end
+        @(posedge aclk);
+        @(negedge aclk);
+        application_send_tvalid = 1'b0;
+        provider_recv_tvalid[1] = 1'b0;
+        repeat (3) begin
+            if (binding_state != 4 || !provider_abort[1] || provider_send_tvalid != '0 ||
+                application_send_tready || application_recv_tvalid || !streams_idle) begin
+                $fatal(1, "beat offered in the fault cycle was published");
+            end
+            @(negedge aclk);
+        end
+        provider_fault[1] = 1'b0;
+        issue_command(3'd4, 0, binding_generation, 0, 4'd0);
+
+        // Under provider backpressure the send path holds three beats (send
+        // buffer plus the two-entry input buffer), then deasserts ready
+        // without losing, duplicating or reordering beats.
+        issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+        stream_packet(1, 64'h5100, 4, 8, 3);
+        issue_command(3'd2, 0, binding_generation, 0, 4'd0);
+        issue_command(3'd3, 0, binding_generation, 0, 4'd0);
+
+        // Buffered beats are flushed by a provider fault and by decouple and
+        // never reach the next binding.
+        for (integer abort_kind = 0; abort_kind < 2; abort_kind = abort_kind + 1) begin
+            issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+            fill_send_path(1, 64'h5200, 4);
+            if (abort_kind == 0) begin
+                provider_fault[1] = 1'b1;
+            end else begin
+                application_decoupled = 1'b1;
+            end
+            repeat (2) @(negedge aclk);
+            if (binding_state != 4 || provider_send_tvalid != '0 || application_send_tready ||
+                !streams_idle) begin
+                $fatal(1, "abort did not flush the buffered send path");
+            end
+            provider_fault[1] = 1'b0;
+            application_decoupled = 1'b0;
+            provider_send_tready[1] = 1'b1;
+            issue_command(3'd4, 0, binding_generation, 0, 4'd0);
+            issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+            stream_packet(1, 64'h5300, 1, 0, 1);
+            issue_command(3'd2, 0, binding_generation, 0, 4'd0);
+            issue_command(3'd3, 0, binding_generation, 0, 4'd0);
+        end
+
+        // Quiesce drains beats that were already accepted and lets the open
+        // packet finish, but does not admit a new packet.
+        issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+        quiesce_log_start = send_log_count;
+        fill_send_path(1, 64'h5400, 2);
+        if (provider_send_tdata[1] !== 64'h5400) begin
+            $fatal(1, "first buffered beat not presented");
+        end
+        // Beats 5400/5401 form packet A; 5402 opens packet B.
+        issue_command(3'd2, 0, binding_generation, 0, 4'd0);
+        if (binding_state != 2) begin
+            $fatal(1, "quiesce with buffered beats did not wait");
+        end
+        @(negedge aclk);
+        application_send_tdata = 64'h5403;
+        application_send_tlast = 1'b1;
+        application_send_tvalid = 1'b1;
+        provider_send_tready[1] = 1'b1;
+        do @(negedge aclk); while (!application_send_tready);
+        @(negedge aclk);
+        application_send_tdata = 64'h5500;
+        application_send_tlast = 1'b1;
+        for (integer beat = 0; beat < 12; beat = beat + 1) begin
+            if (application_send_tready) begin
+                $fatal(1, "a new packet was admitted while quiescing");
+            end
+            @(negedge aclk);
+        end
+        application_send_tvalid = 1'b0;
+        if (binding_state != 3 || !streams_idle) begin
+            $fatal(1, "quiesce did not drain the buffered packets");
+        end
+        check_send_log(quiesce_log_start, 64'h5400, 4);
+        issue_command(3'd3, 0, binding_generation, 0, 4'd0);
+
+        // Admission closes as soon as the quiesce command is accepted.
+        issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+        @(negedge aclk);
+        command_opcode = 3'd2;
+        command_binding_generation = binding_generation;
+        command_valid = 1'b1;
+        do @(posedge aclk); while (!command_ready);
+        @(negedge aclk);
+        command_valid = 1'b0;
+        application_send_tdata = 64'h5600;
+        application_send_tlast = 1'b1;
+        application_send_tvalid = 1'b1;
+        for (integer beat = 0; beat < 6; beat = beat + 1) begin
+            if (application_send_tready) begin
+                $fatal(1, "a new packet was admitted after the quiesce command");
+            end
+            @(negedge aclk);
+        end
+        application_send_tvalid = 1'b0;
+        if (!response_valid || response_result != 4'd0 || binding_state != 3) begin
+            $fatal(1, "idle quiesce did not complete");
+        end
+        response_ready = 1'b1;
+        @(negedge aclk);
+        response_ready = 1'b0;
+        issue_command(3'd3, 0, binding_generation, 0, 4'd0);
+
+        // A response held in the MMIO response register belongs to the
+        // application epoch and is discarded by decouple.
+        issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+        mmio_write(1, 12'h048, 64'h8181, 2'b00);
+        @(negedge aclk);
+        provider_mmio_generation[1] = binding_generation;
+        provider_mmio_araddr[1] = 12'h048;
+        provider_mmio_arvalid[1] = 1'b1;
+        do @(posedge aclk); while (!provider_mmio_arready[1]);
+        @(negedge aclk);
+        provider_mmio_arvalid[1] = 1'b0;
+        do @(negedge aclk); while (!provider_mmio_rvalid[1]);
+        application_decoupled = 1'b1;
+        repeat (2) @(negedge aclk);
+        if (!provider_mmio_rvalid[1] || provider_mmio_rresp[1] != 2'b10) begin
+            $fatal(1, "decouple did not fail the held MMIO read");
+        end
+        provider_mmio_rready[1] = 1'b1;
+        @(negedge aclk);
+        provider_mmio_rready[1] = 1'b0;
+        application_decoupled = 1'b0;
+        issue_command(3'd4, 0, binding_generation, 0, 4'd0);
+        issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+        mmio_write(1, 12'h048, 64'h8282, 2'b00);
+        mmio_read(1, 12'h048, 64'h8282, 2'b00);
+        issue_command(3'd2, 0, binding_generation, 0, 4'd0);
+        issue_command(3'd3, 0, binding_generation, 0, 4'd0);
+
+        // Decouple asserted and released in the middle of a backpressured
+        // packet. Send tready is registered, so it may stay high in the first
+        // decouple cycle; that beat and every buffered beat are discarded.
+        // Only a prefix of the beats accepted before decouple reaches the
+        // provider, and after recovery the next packets arrive byte-exact.
+        for (integer variant = 0; variant < 3; variant = variant + 1) begin
+            integer accepted;
+            integer accepted_before;
+            integer decouple_cycle;
+            integer start;
+            issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+            stream_packet_exact(64'h6000 + 64'(variant) * 64'h100, 4, 32'(variant) + 32'd7);
+            accepted = 0;
+            accepted_before = 0;
+            decouple_cycle = -1;
+            @(negedge aclk);
+            start = send_log_count;
+            for (integer cycle = 0; cycle < 40; cycle = cycle + 1) begin
+                provider_send_tready[1] = variant == 0 ? 1'b1 : (variant == 1 ? 1'b0 : cycle[0]);
+                // Assert decouple inside a packet in a cycle where tready is
+                // high, so a beat is handshaken in the decouple cycle itself.
+                if (decouple_cycle < 0 && cycle >= (variant == 1 ? 1 : 6) && accepted % 4 != 0 &&
+                    application_send_tready) begin
+                    application_decoupled = 1'b1;
+                    decouple_cycle = cycle;
+                    accepted_before = accepted;
+                end
+                if (decouple_cycle >= 0 && cycle == decouple_cycle + 4) begin
+                    application_decoupled = 1'b0;
+                end
+                application_send_tvalid = 1'b1;
+                application_send_tdata = 64'h7000 + STREAM_DATA_BITS'(accepted);
+                application_send_tkeep = '1;
+                application_send_tid = 4'h4;
+                application_send_tlast = accepted % 4 == 3;
+                #1;
+                if (decouple_cycle >= 0 && cycle > decouple_cycle && application_send_tready) begin
+                    $fatal(1, "send tready high after decouple");
+                end
+                if (application_send_tready) begin
+                    accepted = accepted + 1;
+                end
+                @(negedge aclk);
+            end
+            application_send_tvalid = 1'b0;
+            provider_send_tready[1] = 1'b1;
+            if (decouple_cycle < 0 || accepted != accepted_before + 1) begin
+                $fatal(1, "decouple cycle did not handshake a beat (variant %0d)", variant);
+            end
+            if (binding_state != 4 || provider_send_tvalid != '0 || !streams_idle) begin
+                $fatal(1, "decouple did not abort the stream epoch");
+            end
+            if (send_log_count - start > accepted_before) begin
+                $fatal(1, "beat accepted in or after the decouple cycle was forwarded");
+            end
+            check_send_log(start, 64'h7000, send_log_count - start);
+            issue_command(3'd4, 0, binding_generation, 0, 4'd0);
+            issue_command(3'd1, 8'd2, 0, 8'd2, 4'd0);
+            stream_packet_exact(64'h8000 + 64'(variant) * 64'h100, 3, 32'(variant) + 32'd3);
+            stream_packet_exact(64'h9000 + 64'(variant) * 64'h100, 1, 32'(variant) + 32'd5);
+            issue_command(3'd2, 0, binding_generation, 0, 4'd0);
+            issue_command(3'd3, 0, binding_generation, 0, 4'd0);
+        end
+
         $display("COPROCESSOR_PORT_GATEWAY_PASS");
         $finish;
     end
 
     initial begin
-        #20000;
+        #60000;
         $fatal(1, "timeout");
     end
 endmodule
