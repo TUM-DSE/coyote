@@ -168,6 +168,38 @@ module coprocessor_port_gateway #(
     logic recv_buffer_last;
     logic [GENERATION_BITS-1:0] recv_buffer_generation;
 
+    // Two-entry input buffer on the application send stream. Its head is the
+    // gateway's internal view of the stream (send_*).
+    logic [1:0] skid_count;
+    logic [1:0][STREAM_DATA_BITS-1:0] skid_data;
+    logic [1:0][STREAM_DATA_BITS/8-1:0] skid_keep;
+    logic [1:0][STREAM_ID_BITS-1:0] skid_id;
+    logic [1:0] skid_last;
+    logic skid_ready;
+    logic skid_open;
+    logic skid_push;
+    logic skid_pop;
+    logic skid_flush;
+    logic skid_slot;
+    logic [1:0] skid_count_next;
+    logic skid_open_next;
+    logic send_tvalid;
+    logic send_tready;
+    logic [STREAM_DATA_BITS-1:0] send_tdata;
+    logic [STREAM_DATA_BITS/8-1:0] send_tkeep;
+    logic [STREAM_ID_BITS-1:0] send_tid;
+    logic send_tlast;
+
+    // Application MMIO responses are registered before they reach the
+    // provider (mmio_b*/mmio_r* is the gateway's internal view).
+    logic mmio_bvalid;
+    logic [1:0] mmio_bresp;
+    logic mmio_bready;
+    logic mmio_rvalid;
+    logic [1:0] mmio_rresp;
+    logic [MMIO_DATA_BITS-1:0] mmio_rdata;
+    logic mmio_rready;
+
     logic mmio_write_active;
     logic mmio_read_active;
     logic mmio_aw_sent;
@@ -248,7 +280,7 @@ module coprocessor_port_gateway #(
                                       !provider_healthy[selected_index] ||
                                       provider_generation[selected_index] != bound_provider_generation;
         end
-        streams_idle = !application_send_open && !provider_recv_open &&
+        streams_idle = !application_send_open && !provider_recv_open && skid_count == 0 &&
                        !send_buffer_valid && !recv_buffer_valid;
         selected_mmio_idle = !mmio_write_active && !mmio_read_active &&
                              !drain_write_response && !drain_read_response;
@@ -413,7 +445,7 @@ module coprocessor_port_gateway #(
     end
 
     always_comb begin
-        application_send_tready = 1'b0;
+        send_tready = 1'b0;
         application_recv_tdata = recv_buffer_data;
         application_recv_tkeep = recv_buffer_keep;
         application_recv_tid = recv_buffer_id;
@@ -439,21 +471,21 @@ module coprocessor_port_gateway #(
             provider_send_generation[send_buffer_index] = send_buffer_generation;
         end
 
-        // Provider faults are left out of the admission path for timing. A
-        // beat accepted in the cycle a provider fault appears is discarded
-        // with the send buffer, like one accepted a cycle earlier.
+        // Packet boundaries under quiesce are enforced where the application
+        // hands beats to the input buffer; beats already buffered drain.
         if (selected_valid && !packet_fault && !application_decoupled &&
-            (binding_state == STATE_READY ||
-             (binding_state == STATE_QUIESCING && application_send_open)) &&
+            (binding_state == STATE_READY || binding_state == STATE_QUIESCING) &&
             !send_buffer_valid) begin
-            application_send_tready = 1'b1;
+            send_tready = 1'b1;
         end
 
         // A provider may have several complete responses committed before the
         // quiesce fence. Let those packets start and drain while quiescing;
         // provider_idle remains low until the backend has fenced new commits
-        // and emptied its pre-fence queue.
-        if (selected_valid && !binding_fault_event && !application_decoupled &&
+        // and emptied its pre-fence queue. As on the send side, provider
+        // faults are left out of this ready: a beat taken in the fault cycle
+        // is discarded with the receive buffer.
+        if (selected_valid && !packet_fault && !application_decoupled &&
             (binding_state == STATE_READY || binding_state == STATE_QUIESCING) &&
             !recv_buffer_valid &&
             provider_recv_generation[selected_index] ==
@@ -473,8 +505,59 @@ module coprocessor_port_gateway #(
         end
     end
 
-    assign application_send_accept = application_send_tvalid && application_send_tready;
-    assign application_send_keep_valid = valid_keep(application_send_tkeep, application_send_tlast);
+    assign send_tvalid = skid_count != 0;
+    assign send_tdata = skid_data[0];
+    assign send_tkeep = skid_keep[0];
+    assign send_tid = skid_id[0];
+    assign send_tlast = skid_last[0];
+    assign application_send_accept = send_tvalid && send_tready;
+    assign application_send_keep_valid = valid_keep(send_tkeep, send_tlast);
+
+    // application_send_tready is registered: skid_ready holds the next-cycle
+    // admission decision. Decouple still gates it combinationally. Buffered
+    // beats are discarded on a binding fault, like the send buffer, so a beat
+    // accepted in the cycle a fault appears is never forwarded.
+    assign application_send_tready = skid_ready && !application_decoupled;
+    assign skid_push = application_send_tvalid && application_send_tready;
+    assign skid_pop = application_send_accept;
+    assign skid_flush = binding_fault_event || binding_state == STATE_FAULTED ||
+                        application_decoupled;
+    assign skid_slot = skid_count == 2'd2 || (skid_count == 2'd1 && !skid_pop);
+    assign skid_count_next = skid_flush ? 2'd0 : skid_count + skid_push - skid_pop;
+    assign skid_open_next = skid_flush ? 1'b0 : (skid_push ? !application_send_tlast : skid_open);
+
+    always_ff @(posedge aclk) begin
+        if (!aresetn) begin
+            skid_count <= '0;
+            skid_ready <= 1'b0;
+            skid_open <= 1'b0;
+        end else begin
+            skid_count <= skid_count_next;
+            skid_open <= skid_open_next;
+            // Commands and faults change the binding state; reopen admission
+            // only once the new state is visible. While quiescing, only the
+            // open packet may continue.
+            skid_ready <= !skid_flush && !(command_valid && command_ready) && selected_valid &&
+                          (binding_state == STATE_READY ||
+                           (binding_state == STATE_QUIESCING && skid_open_next)) &&
+                          skid_count_next < 2'd2;
+        end
+    end
+
+    always_ff @(posedge aclk) begin
+        if (skid_pop) begin
+            skid_data[0] <= skid_data[1];
+            skid_keep[0] <= skid_keep[1];
+            skid_id[0] <= skid_id[1];
+            skid_last[0] <= skid_last[1];
+        end
+        if (skid_push) begin
+            skid_data[skid_slot] <= application_send_tdata;
+            skid_keep[skid_slot] <= application_send_tkeep;
+            skid_id[skid_slot] <= application_send_tid;
+            skid_last[skid_slot] <= application_send_tlast;
+        end
+    end
     assign provider_recv_accept = selected_valid && provider_recv_tvalid[selected_index] &&
                                   provider_recv_tready[selected_index];
     assign provider_recv_generation_matches = selected_valid &&
@@ -522,10 +605,10 @@ module coprocessor_port_gateway #(
             // fault/decouple admission terms off the wide load enable.
             if (!send_buffer_valid) begin
                 send_buffer_index <= selected_index;
-                send_buffer_data <= application_send_tdata;
-                send_buffer_keep <= application_send_tkeep;
-                send_buffer_id <= application_send_tid;
-                send_buffer_last <= application_send_tlast;
+                send_buffer_data <= send_tdata;
+                send_buffer_keep <= send_tkeep;
+                send_buffer_id <= send_tid;
+                send_buffer_last <= send_tlast;
                 send_buffer_generation <= binding_generation;
             end
             if (provider_recv_accept && provider_recv_generation_matches) begin
@@ -545,9 +628,9 @@ module coprocessor_port_gateway #(
             end
             if (application_send_accept && application_send_keep_valid) begin
                 if (!application_send_open) begin
-                    application_send_open <= !application_send_tlast;
+                    application_send_open <= !send_tlast;
                     application_send_beats <= 1;
-                end else if (application_send_tlast) begin
+                end else if (send_tlast) begin
                     application_send_open <= 1'b0;
                     application_send_beats <= '0;
                 end else if (application_send_beats == PACKET_COUNT_BITS'(MAX_PACKET_BEATS-1)) begin
@@ -597,6 +680,45 @@ module coprocessor_port_gateway #(
         end
     end
 
+    // One response register per channel between the application and the
+    // provider. A response is only accepted for the transaction in flight;
+    // decouple discards a held response with the application epoch.
+    assign application_mmio_bready = !mmio_bvalid &&
+                                     (drain_write_response ||
+                                      (mmio_write_active && mmio_aw_sent && mmio_w_sent));
+    assign application_mmio_rready = !mmio_rvalid &&
+                                     (drain_read_response || (mmio_read_active && mmio_ar_sent));
+
+    always_ff @(posedge aclk) begin
+        if (!aresetn || application_decoupled) begin
+            mmio_bvalid <= 1'b0;
+            mmio_rvalid <= 1'b0;
+        end else begin
+            if (mmio_bvalid && mmio_bready) begin
+                mmio_bvalid <= 1'b0;
+            end
+            if (application_mmio_bvalid && application_mmio_bready) begin
+                mmio_bvalid <= 1'b1;
+            end
+            if (mmio_rvalid && mmio_rready) begin
+                mmio_rvalid <= 1'b0;
+            end
+            if (application_mmio_rvalid && application_mmio_rready) begin
+                mmio_rvalid <= 1'b1;
+            end
+        end
+    end
+
+    always_ff @(posedge aclk) begin
+        if (application_mmio_bvalid && application_mmio_bready) begin
+            mmio_bresp <= application_mmio_bresp;
+        end
+        if (application_mmio_rvalid && application_mmio_rready) begin
+            mmio_rresp <= application_mmio_rresp;
+            mmio_rdata <= application_mmio_rdata;
+        end
+    end
+
     always_comb begin
         provider_mmio_awready = '0;
         provider_mmio_wready = '0;
@@ -613,15 +735,15 @@ module coprocessor_port_gateway #(
         application_mmio_wdata = mmio_write_data;
         application_mmio_wstrb = mmio_write_strb;
         application_mmio_wvalid = mmio_write_active && !mmio_w_sent;
-        application_mmio_bready = drain_write_response ||
-                                  (mmio_write_active && mmio_aw_sent && mmio_w_sent &&
-                                   provider_mmio_bready[selected_index]);
+        mmio_bready = drain_write_response ||
+                      (mmio_write_active && mmio_aw_sent && mmio_w_sent &&
+                       provider_mmio_bready[selected_index]);
         application_mmio_araddr = mmio_read_addr;
         application_mmio_arprot = mmio_read_prot;
         application_mmio_arvalid = mmio_read_active && !mmio_ar_sent;
-        application_mmio_rready = drain_read_response ||
-                                  (mmio_read_active && mmio_ar_sent &&
-                                   provider_mmio_rready[selected_index]);
+        mmio_rready = drain_read_response ||
+                      (mmio_read_active && mmio_ar_sent &&
+                       provider_mmio_rready[selected_index]);
 
         for (int mmio_index = 0; mmio_index < N_PROVIDERS; mmio_index = mmio_index + 1) begin
             provider_mmio_awready[mmio_index] = !binding_fault_event &&
@@ -657,13 +779,13 @@ module coprocessor_port_gateway #(
         end
 
         if (mmio_write_active && selected_valid && !drain_write_response) begin
-            provider_mmio_bvalid[selected_index] = application_mmio_bvalid && mmio_aw_sent && mmio_w_sent;
-            provider_mmio_bresp[selected_index] = application_mmio_bresp;
+            provider_mmio_bvalid[selected_index] = mmio_bvalid && mmio_aw_sent && mmio_w_sent;
+            provider_mmio_bresp[selected_index] = mmio_bresp;
         end
         if (mmio_read_active && selected_valid && !drain_read_response) begin
-            provider_mmio_rvalid[selected_index] = application_mmio_rvalid && mmio_ar_sent;
-            provider_mmio_rresp[selected_index] = application_mmio_rresp;
-            provider_mmio_rdata[selected_index] = application_mmio_rdata;
+            provider_mmio_rvalid[selected_index] = mmio_rvalid && mmio_ar_sent;
+            provider_mmio_rresp[selected_index] = mmio_rresp;
+            provider_mmio_rdata[selected_index] = mmio_rdata;
         end
     end
 
@@ -770,7 +892,7 @@ module coprocessor_port_gateway #(
                 if (application_mmio_wvalid && application_mmio_wready) begin
                     mmio_w_sent <= 1'b1;
                 end
-                if (application_mmio_bvalid && application_mmio_bready && mmio_aw_sent && mmio_w_sent) begin
+                if (mmio_bvalid && mmio_bready && mmio_aw_sent && mmio_w_sent) begin
                     mmio_write_active <= 1'b0;
                     aw_held[selected_index] <= 1'b0;
                     w_held[selected_index] <= 1'b0;
@@ -779,14 +901,14 @@ module coprocessor_port_gateway #(
             if (mmio_read_active && application_mmio_arvalid && application_mmio_arready) begin
                 mmio_ar_sent <= 1'b1;
             end
-            if (mmio_read_active && mmio_ar_sent && application_mmio_rvalid && application_mmio_rready) begin
+            if (mmio_read_active && mmio_ar_sent && mmio_rvalid && mmio_rready) begin
                 mmio_read_active <= 1'b0;
                 mmio_ar_sent <= 1'b0;
             end
-            if (drain_write_response && application_mmio_bvalid && application_mmio_bready) begin
+            if (drain_write_response && mmio_bvalid && mmio_bready) begin
                 drain_write_response <= 1'b0;
             end
-            if (drain_read_response && application_mmio_rvalid && application_mmio_rready) begin
+            if (drain_read_response && mmio_rvalid && mmio_rready) begin
                 drain_read_response <= 1'b0;
             end
 
@@ -800,12 +922,12 @@ module coprocessor_port_gateway #(
                 if (application_decoupled) begin
                     if (mmio_write_active &&
                         !(mmio_aw_sent && mmio_w_sent &&
-                          application_mmio_bvalid && provider_mmio_bready[selected_index])) begin
+                          mmio_bvalid && provider_mmio_bready[selected_index])) begin
                         error_bvalid[selected_index] <= 1'b1;
                         error_bresp[selected_index] <= 2'b10;
                     end
                     if (mmio_read_active &&
-                        !(mmio_ar_sent && application_mmio_rvalid &&
+                        !(mmio_ar_sent && mmio_rvalid &&
                           provider_mmio_rready[selected_index])) begin
                         error_rvalid[selected_index] <= 1'b1;
                         error_rresp[selected_index] <= 2'b10;
@@ -827,11 +949,11 @@ module coprocessor_port_gateway #(
                     // fabricating an AXI B response.
                     if (mmio_write_active) begin
                         if (!(mmio_aw_sent && mmio_w_sent &&
-                              application_mmio_bvalid && provider_mmio_bready[selected_index])) begin
+                              mmio_bvalid && provider_mmio_bready[selected_index])) begin
                             error_bvalid[selected_index] <= 1'b1;
                             error_bresp[selected_index] <=
-                                (mmio_aw_sent && mmio_w_sent && application_mmio_bvalid) ?
-                                    application_mmio_bresp : 2'b10;
+                                (mmio_aw_sent && mmio_w_sent && mmio_bvalid) ?
+                                    mmio_bresp : 2'b10;
                             if (mmio_aw_sent || mmio_w_sent ||
                                 (application_mmio_awvalid && application_mmio_awready) ||
                                 (application_mmio_wvalid && application_mmio_wready)) begin
@@ -850,15 +972,15 @@ module coprocessor_port_gateway #(
                     aw_held[selected_index] <= 1'b0;
                     w_held[selected_index] <= 1'b0;
                     if (mmio_read_active) begin
-                        if (!(mmio_ar_sent && application_mmio_rvalid &&
+                        if (!(mmio_ar_sent && mmio_rvalid &&
                               provider_mmio_rready[selected_index])) begin
                             error_rvalid[selected_index] <= 1'b1;
                             error_rresp[selected_index] <=
-                                (mmio_ar_sent && application_mmio_rvalid) ?
-                                    application_mmio_rresp : 2'b10;
+                                (mmio_ar_sent && mmio_rvalid) ?
+                                    mmio_rresp : 2'b10;
                             error_rdata[selected_index] <=
-                                (mmio_ar_sent && application_mmio_rvalid) ?
-                                    application_mmio_rdata : '0;
+                                (mmio_ar_sent && mmio_rvalid) ?
+                                    mmio_rdata : '0;
                             if (mmio_ar_sent ||
                                 (application_mmio_arvalid && application_mmio_arready)) begin
                                 drain_read_response <= 1'b1;
