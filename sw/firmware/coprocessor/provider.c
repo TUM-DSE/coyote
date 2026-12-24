@@ -321,13 +321,14 @@ enum cyt_provider_result cyt_provider_receive(
         for (word = 0u; word < 16u; ++word) {
             const size_t offset = beat * 64u + word * 4u;
             uint32_t value;
+            /* Words past the packet end carry no data; the RX data read has no side effect. */
+            if (offset >= bytes) {
+                continue;
+            }
             if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
                 return CYT_PROVIDER_BUS_ERROR;
             }
-            if (offset < bytes) {
-                const size_t available = bytes - offset < 4u ? bytes - offset : 4u;
-                store_word_le(output + offset, available, value);
-            }
+            store_word_le(output + offset, bytes - offset < 4u ? bytes - offset : 4u, value);
         }
     }
     if (!read32(provider, CYT_REG_ACTIVE_GENERATION, &generation_after) ||
