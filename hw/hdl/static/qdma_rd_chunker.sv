@@ -66,8 +66,10 @@ module qdma_rd_chunker #(
 generate
 if (EN_H2C_INFLIGHT_LIMIT != 0) begin : g_limit
     localparam integer BEAT_BYTES = AXI_DATA_BITS/8;
+    // Beats per full chunk; H2C_CHUNK_BYTES is a multiple of 64 and at most the budget
+    localparam integer CHUNK_BEATS = H2C_CHUNK_BYTES / BEAT_BYTES;
 
-    logic [10:0]            beats;      // beats issued and not yet accepted on the QDMA H2C stream
+    logic [7:0]             beats;      // beats issued and not yet accepted on the QDMA H2C stream
     logic                   hold;       // part of the request is issued; its rest is in h_*
     logic [PADDR_BITS-1:0]  h_addr;
     logic [LEN_BITS-1:0]    h_rem;
@@ -79,13 +81,14 @@ if (EN_H2C_INFLIGHT_LIMIT != 0) begin : g_limit
     wire [11:0]             c_qid  = hold ? h_qid  : req_qid;
     wire                    c_last = c_rem <= H2C_CHUNK_BYTES;
     wire [15:0]             c_len  = c_last ? c_rem[15:0] : 16'(H2C_CHUNK_BYTES);
-    // A zero-length request still produces one marker beat
-    wire [10:0]             c_beats = 11'(((17'(c_len) + BEAT_BYTES - 1) / BEAT_BYTES) + (c_len == 0));
+    // Last chunk: ceil(len/64) beats, a zero-length request still produces one marker beat
+    wire [7:0]              last_beats = 8'(((c_rem + BEAT_BYTES - 1) / BEAT_BYTES) + (c_rem == 0));
+    wire [7:0]              c_beats = c_last ? last_beats : 8'(CHUNK_BEATS);
 
     wire                    beat = data_beat && beats != 0;
     // A beat accepted this cycle frees its budget slot in the same cycle
-    wire [10:0]             beats_free = beats - (beat ? 11'd1 : 11'd0);
-    wire                    fits = beats_free + c_beats <= H2C_INFLIGHT_BEATS;
+    wire [8:0]              need = 9'(beats) - 9'(beat) + 9'(c_beats);
+    wire                    fits = need <= H2C_INFLIGHT_BEATS;
     wire                    c_valid = (hold || req_valid) && fits;
     wire                    fire = c_valid && cmd_ready;
 
@@ -102,7 +105,7 @@ if (EN_H2C_INFLIGHT_LIMIT != 0) begin : g_limit
             beats <= 0;
             hold  <= 1'b0;
         end else begin
-            beats <= beats + (fire ? c_beats : 11'd0) - (beat ? 11'd1 : 11'd0);
+            beats <= 8'(beats + (fire ? c_beats : 8'd0) - (beat ? 8'd1 : 8'd0));
             if (fire) begin
                 hold <= !c_last;
             end
