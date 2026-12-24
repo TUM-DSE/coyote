@@ -40,6 +40,9 @@ module design_dynamic_top #(
     AXI4L.s                                     s_axi_r5_provider,
     AXI4L.s                                     s_axi_coprocessor_ctrl,
 {% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+    AXI4L.s                                     s_axi_r5_direct,
+{% endif %}
 {% if cnfg.en_external_dynamic_service_control %}
     // Optional resident-service control (already in the service clock domain)
     AXI4L.s                                     s_axi_service_ctrl,
@@ -1792,6 +1795,12 @@ module design_dynamic_top #(
 
     logic [N_REGIONS-1:0] decouple_r5_provider;
     dcpl_copy inst_decouple_copy_r5_provider (.aclk(aclk), .s_decouple(decouple), .m_decouple(decouple_r5_provider));
+{% set mmio_bus = 'axi_coprocessor_mailbox' if cnfg.en_rpu_direct_ctrl else 'axi_coprocessor_mmio' %}
+{% if cnfg.en_rpu_direct_ctrl %}
+    // Mailbox and direct R5 masters share the accelerator port (axi_coprocessor_mmio[0]).
+    AXI4L #(.AXI4L_ADDR_BITS(COPROCESSOR_MMIO_ADDR_BITS), .AXI4L_DATA_BITS(COPROCESSOR_MMIO_DATA_BITS)) axi_coprocessor_mailbox [1] ();
+    AXI4L #(.AXI4L_ADDR_BITS(COPROCESSOR_MMIO_ADDR_BITS), .AXI4L_DATA_BITS(COPROCESSOR_MMIO_DATA_BITS)) axi_coprocessor_direct [1] ();
+{% endif %}
 
     r5_coprocessor_provider_stack #(
         .QUEUE_DEPTH({{ cnfg.v80_r5_provider_depth | default(4, true) }}),
@@ -1839,34 +1848,51 @@ module design_dynamic_top #(
         .application_recv_tlast(axis_coprocessor_recv[0].tlast),
         .application_recv_tvalid(axis_coprocessor_recv[0].tvalid),
         .application_recv_tready(axis_coprocessor_recv[0].tready),
-        .application_mmio_awaddr(axi_coprocessor_mmio[0].awaddr),
-        .application_mmio_awprot(axi_coprocessor_mmio[0].awprot),
-        .application_mmio_awvalid(axi_coprocessor_mmio[0].awvalid),
-        .application_mmio_awready(axi_coprocessor_mmio[0].awready),
-        .application_mmio_wdata(axi_coprocessor_mmio[0].wdata),
-        .application_mmio_wstrb(axi_coprocessor_mmio[0].wstrb),
-        .application_mmio_wvalid(axi_coprocessor_mmio[0].wvalid),
-        .application_mmio_wready(axi_coprocessor_mmio[0].wready),
-        .application_mmio_bresp(axi_coprocessor_mmio[0].bresp),
-        .application_mmio_bvalid(axi_coprocessor_mmio[0].bvalid),
-        .application_mmio_bready(axi_coprocessor_mmio[0].bready),
-        .application_mmio_araddr(axi_coprocessor_mmio[0].araddr),
-        .application_mmio_arprot(axi_coprocessor_mmio[0].arprot),
-        .application_mmio_arvalid(axi_coprocessor_mmio[0].arvalid),
-        .application_mmio_arready(axi_coprocessor_mmio[0].arready),
-        .application_mmio_rdata(axi_coprocessor_mmio[0].rdata),
-        .application_mmio_rresp(axi_coprocessor_mmio[0].rresp),
-        .application_mmio_rvalid(axi_coprocessor_mmio[0].rvalid),
-        .application_mmio_rready(axi_coprocessor_mmio[0].rready),
+        .application_mmio_awaddr({{ mmio_bus }}[0].awaddr),
+        .application_mmio_awprot({{ mmio_bus }}[0].awprot),
+        .application_mmio_awvalid({{ mmio_bus }}[0].awvalid),
+        .application_mmio_awready({{ mmio_bus }}[0].awready),
+        .application_mmio_wdata({{ mmio_bus }}[0].wdata),
+        .application_mmio_wstrb({{ mmio_bus }}[0].wstrb),
+        .application_mmio_wvalid({{ mmio_bus }}[0].wvalid),
+        .application_mmio_wready({{ mmio_bus }}[0].wready),
+        .application_mmio_bresp({{ mmio_bus }}[0].bresp),
+        .application_mmio_bvalid({{ mmio_bus }}[0].bvalid),
+        .application_mmio_bready({{ mmio_bus }}[0].bready),
+        .application_mmio_araddr({{ mmio_bus }}[0].araddr),
+        .application_mmio_arprot({{ mmio_bus }}[0].arprot),
+        .application_mmio_arvalid({{ mmio_bus }}[0].arvalid),
+        .application_mmio_arready({{ mmio_bus }}[0].arready),
+        .application_mmio_rdata({{ mmio_bus }}[0].rdata),
+        .application_mmio_rresp({{ mmio_bus }}[0].rresp),
+        .application_mmio_rvalid({{ mmio_bus }}[0].rvalid),
+        .application_mmio_rready({{ mmio_bus }}[0].rready),
         .status_bound(r5_status_bound), .status_ready(r5_status_ready),
         .status_fault(r5_status_fault), .status_quiesced(r5_status_quiesced),
         .status_idle(r5_status_idle), .status_state(r5_status_state),
         .status_endpoint(r5_status_endpoint), .status_generation(r5_status_generation)
     );
+{% if cnfg.en_rpu_direct_ctrl %}
+    assign axi_coprocessor_mailbox[0].awqos = '0;
+    assign axi_coprocessor_mailbox[0].awregion = '0;
+    assign axi_coprocessor_mailbox[0].arqos = '0;
+    assign axi_coprocessor_mailbox[0].arregion = '0;
+
+    r5_direct_route #(.BASE(32'd{{ cnfg.v80_rpu_direct_base }})) inst_r5_direct (
+        .aclk(aclk), .aresetn(aresetn), .decouple(decouple_r5_provider[0]),
+        .s_axi(s_axi_r5_direct), .m_axi(axi_coprocessor_direct[0])
+    );
+    axil_mux2 inst_r5_direct_mux (
+        .aclk(aclk), .aresetn(aresetn),
+        .s_axi_0(axi_coprocessor_mailbox[0]), .s_axi_1(axi_coprocessor_direct[0]),
+        .m_axi(axi_coprocessor_mmio[0])
+    );
+{% else %}
     assign axi_coprocessor_mmio[0].awqos = '0;
     assign axi_coprocessor_mmio[0].awregion = '0;
     assign axi_coprocessor_mmio[0].arqos = '0;
     assign axi_coprocessor_mmio[0].arregion = '0;
+{% endif %}
     assign coprocessor_status[0] = '{bound: r5_status_bound, ready: r5_status_ready,
                                      fault: r5_status_fault, quiesced: r5_status_quiesced,
                                      idle: r5_status_idle, state: r5_status_state,

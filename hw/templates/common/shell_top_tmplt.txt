@@ -174,6 +174,28 @@ module shell_top (
     (* io_buffer_type = "none" *) input  logic[3:0]                         s_axi_r5_provider_wstrb,
     (* io_buffer_type = "none" *) input  logic                              s_axi_r5_provider_wvalid,
 {% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+    // R5 direct control path from the persistent static layer
+    (* io_buffer_type = "none" *) input  logic[31:0]                        s_axi_r5_direct_araddr,
+    (* io_buffer_type = "none" *) input  logic[2:0]                         s_axi_r5_direct_arprot,
+    (* io_buffer_type = "none" *) output logic                              s_axi_r5_direct_arready,
+    (* io_buffer_type = "none" *) input  logic                              s_axi_r5_direct_arvalid,
+    (* io_buffer_type = "none" *) input  logic[31:0]                        s_axi_r5_direct_awaddr,
+    (* io_buffer_type = "none" *) input  logic[2:0]                         s_axi_r5_direct_awprot,
+    (* io_buffer_type = "none" *) output logic                              s_axi_r5_direct_awready,
+    (* io_buffer_type = "none" *) input  logic                              s_axi_r5_direct_awvalid,
+    (* io_buffer_type = "none" *) input  logic                              s_axi_r5_direct_bready,
+    (* io_buffer_type = "none" *) output logic[1:0]                         s_axi_r5_direct_bresp,
+    (* io_buffer_type = "none" *) output logic                              s_axi_r5_direct_bvalid,
+    (* io_buffer_type = "none" *) output logic[31:0]                        s_axi_r5_direct_rdata,
+    (* io_buffer_type = "none" *) input  logic                              s_axi_r5_direct_rready,
+    (* io_buffer_type = "none" *) output logic[1:0]                         s_axi_r5_direct_rresp,
+    (* io_buffer_type = "none" *) output logic                              s_axi_r5_direct_rvalid,
+    (* io_buffer_type = "none" *) input  logic[31:0]                        s_axi_r5_direct_wdata,
+    (* io_buffer_type = "none" *) output logic                              s_axi_r5_direct_wready,
+    (* io_buffer_type = "none" *) input  logic[3:0]                         s_axi_r5_direct_wstrb,
+    (* io_buffer_type = "none" *) input  logic                              s_axi_r5_direct_wvalid,
+{% endif %}
 
     // AXIS
     {% for i in range(0, cnfg.n_schan) %}
@@ -545,6 +567,35 @@ module shell_top (
         .s_aclk(xclk), .s_aresetn(xresetn),
         .m_aclk(aclk), .m_aresetn(aresetn),
         .s_axi(axi_r5_provider_xclk), .m_axi(axi_r5_provider)
+    );
+{% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+    AXI4L #(.AXI4L_DATA_BITS(32), .AXI4L_ADDR_BITS(32)) axi_r5_direct_xclk ();
+    AXI4L #(.AXI4L_DATA_BITS(32), .AXI4L_ADDR_BITS(32)) axi_r5_direct ();
+    assign axi_r5_direct_xclk.araddr = s_axi_r5_direct_araddr;
+    assign axi_r5_direct_xclk.arprot = s_axi_r5_direct_arprot;
+    assign axi_r5_direct_xclk.arvalid = s_axi_r5_direct_arvalid;
+    assign s_axi_r5_direct_arready = axi_r5_direct_xclk.arready;
+    assign axi_r5_direct_xclk.awaddr = s_axi_r5_direct_awaddr;
+    assign axi_r5_direct_xclk.awprot = s_axi_r5_direct_awprot;
+    assign axi_r5_direct_xclk.awvalid = s_axi_r5_direct_awvalid;
+    assign s_axi_r5_direct_awready = axi_r5_direct_xclk.awready;
+    assign axi_r5_direct_xclk.wdata = s_axi_r5_direct_wdata;
+    assign axi_r5_direct_xclk.wstrb = s_axi_r5_direct_wstrb;
+    assign axi_r5_direct_xclk.wvalid = s_axi_r5_direct_wvalid;
+    assign s_axi_r5_direct_wready = axi_r5_direct_xclk.wready;
+    assign s_axi_r5_direct_bresp = axi_r5_direct_xclk.bresp;
+    assign s_axi_r5_direct_bvalid = axi_r5_direct_xclk.bvalid;
+    assign axi_r5_direct_xclk.bready = s_axi_r5_direct_bready;
+    assign s_axi_r5_direct_rdata = axi_r5_direct_xclk.rdata;
+    assign s_axi_r5_direct_rresp = axi_r5_direct_xclk.rresp;
+    assign s_axi_r5_direct_rvalid = axi_r5_direct_xclk.rvalid;
+    assign axi_r5_direct_xclk.rready = s_axi_r5_direct_rready;
+
+    r5_provider_axil_ccross inst_r5_direct_ccross (
+        .s_aclk(xclk), .s_aresetn(xresetn),
+        .m_aclk(aclk), .m_aresetn(aresetn),
+        .s_axi(axi_r5_direct_xclk), .m_axi(axi_r5_direct)
     );
 {% endif %}
 {% if cnfg.en_external_dynamic_service_control or cnfg.en_v80_r5_provider %}
@@ -1944,6 +1995,9 @@ module shell_top (
         .s_axi_ctrl(axi_ctrl[0+:{{ cnfg.n_reg }}]),
 {% if cnfg.en_v80_r5_provider %}
         .s_axi_r5_provider(axi_r5_provider),
+{% if cnfg.en_rpu_direct_ctrl %}
+        .s_axi_r5_direct(axi_r5_direct),
+{% endif %}
         .s_axi_coprocessor_ctrl(axi_coprocessor_ctrl),
 {% endif %}
 {% if cnfg.en_external_dynamic_service_control %}

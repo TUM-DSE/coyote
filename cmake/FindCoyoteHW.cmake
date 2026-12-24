@@ -329,6 +329,12 @@ set(V80_R5_PROVIDER_ENDPOINT_ID 1)
 set(V80_R5_PROVIDER_RUNTIME_ABI "baremetal")
 set(V80_R5_PROVIDER_FIRMWARE_ABI "coyote-r5-provider-mmio-v1")
 
+# Direct R5 window onto the co-processor accelerator port (bypasses the provider mailbox).
+# Page 0 holds the identity and scratch registers; page 1 maps the accelerator 1:1.
+set(EN_RPU_DIRECT_CTRL 0 CACHE STRING "Enable the direct R5 control window onto the co-processor accelerator port")
+set(V80_RPU_DIRECT_BASE 2147614720) # 0x80020000
+set(V80_RPU_DIRECT_BYTES 8192)
+
 # Clock uncertainty for HLS synthesis; default 27% since HLS estimates can be different from the actual PnR
 # Therefore, HLS synthesis should always be performed conservatively, with a higher clock uncertainty
 set(HLS_CLOCK_UNCERTAINTY "27" CACHE STRING "HLS synthesis clock uncertainty [%]")
@@ -1067,6 +1073,18 @@ macro(validation_checks_hw)
         endif()
         if(NOT COPROCESSOR_PROVIDER_COUNT EQUAL 1)
             message(FATAL_ERROR "The initial R5 provider requires exactly one registered endpoint descriptor")
+        endif()
+    endif()
+
+    if(NOT EN_RPU_DIRECT_CTRL MATCHES "^[01]$")
+        message(FATAL_ERROR "EN_RPU_DIRECT_CTRL must be 0 or 1")
+    endif()
+    if(EN_RPU_DIRECT_CTRL)
+        if(NOT EN_V80_R5_PROVIDER OR NOT EN_V80_R5_PLATFORM OR NOT FDEV_NAME STREQUAL "v80")
+            message(FATAL_ERROR "EN_RPU_DIRECT_CTRL requires FDEV_NAME=v80, EN_V80_R5_PLATFORM=1 and EN_V80_R5_PROVIDER=1")
+        endif()
+        if(BUILD_APP)
+            message(FATAL_ERROR "EN_RPU_DIRECT_CTRL belongs to static/shell builds")
         endif()
     endif()
 
