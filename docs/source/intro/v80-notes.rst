@@ -330,9 +330,25 @@ overlapping completions raised a sticky H2C FIFO overflow error (``err_fab``,
 source 0x53). Requests are split into packets of ``H2C_CHUNK_BYTES`` (default
 448) and at most ``H2C_INFLIGHT_BEATS`` (default 7) 64-byte beats are outstanding.
 A request that fits is issued without delay. Packets keep one completion and
-one TLAST per request. The budget limits outstanding bytes, so streams with long
-QDMA read latency lose throughput; measure this on the target system. The
-mitigation is verified in simulation only.
+one TLAST per request. The mitigation is verified in simulation only.
+
+Throughput cost. The budget caps outstanding H2C data at 448 B, so a single
+H2C stream sustains about 448 B per QDMA read round trip. Simulation, with
+no backpressure and the descriptor issued the cycle it is accepted:
+
+=========================================  ===============  ===============
+Plan (cycles, limit off / on)              Verilator        XSim
+=========================================  ===============  ===============
+64/112 B back to back                      195 / 196        195 / 195
+64/112/448 B back to back                  643 / 644        643 / 643
+448 B back to back                         899 / 900        899 / 899
+64/112 B, 250-cycle QDMA latency (model)   445 / 8040       445 / 8040
+448 B, 250-cycle QDMA latency (model)      1149 / 32900     1149 / 32899
+=========================================  ===============  ===============
+
+The 250-cycle latency is an illustrative model parameter, not a measurement.
+Hardware read latency decides the real cost. A follow-up may raise the budget
+if hardware shows that overlapping small packets are safe.
 
 Independent application reset outputs
 -------------------------------------

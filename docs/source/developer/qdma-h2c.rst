@@ -10,6 +10,10 @@ descriptor is issued only when its beats fit in ``H2C_INFLIGHT_BEATS`` (default
 7, 448 B) together with the beats not yet accepted on ``qdma_out``. Without the
 limit, requests are not split.
 
+With the limit on, outstanding H2C data is capped at 448 B, so throughput is
+bounded to about 448 B per QDMA read round trip. Zero-latency and 250-cycle
+model cycle counts are in :doc:`../intro/v80-notes`.
+
 Host streaming requests are packetized upstream by ``req_parser``. With the
 usual ``PMTU_BYTES`` setting of 4096, a 2 MiB host request becomes 512
 independent 4096-byte requests with sequential addresses and only the final
