@@ -305,10 +305,26 @@ module tb;
         r5_req <= 0;
         repeat (20) @(posedge aclk);
         check(!r5_done && !r5_idle, "decoupled access stays pending");
+        check(r5_if.arvalid && !r5_if.arready, "decoupled read is not accepted");
         check(dut_vf.rcount[2] == w0, "decoupled access does not reach accelerator");
         decouple = 0;
         wait (r5_done);
         check(r5_rdata[31:0] == 32'h0001_2345 && r5_resp == 2'b00, "access completes after decouple");
+        @(posedge aclk);
+
+        // Same for a write.
+        decouple = 1;
+        w0 = dut_vf.wcount[11];
+        @(posedge aclk);
+        r5_wr <= 1; r5_addr <= ACC + 64'h58; r5_wdata <= 64'h0BAD_0BAD; r5_strb <= 4'hF; r5_req <= 1;
+        @(posedge aclk);
+        r5_req <= 0;
+        repeat (20) @(posedge aclk);
+        check(r5_if.awvalid && !r5_if.awready && !r5_if.wready && dut_vf.wcount[11] == w0,
+              "decoupled write is not accepted");
+        decouple = 0;
+        wait (r5_done);
+        check(dut_vf.wcount[11] == w0 + 1 && dut_vf.regs[11] == 64'h0BAD_0BAD, "decoupled write is applied once");
         @(posedge aclk);
 
         // Contention: direct and mailbox masters to the same accelerator port.
