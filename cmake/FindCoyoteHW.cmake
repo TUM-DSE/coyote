@@ -338,6 +338,7 @@ set(V80_RPU_DIRECT_BYTES 8192)
 # PL packet mover in the R5 provider: CIPS S_AXI_LPD lets the provider write received packets
 # into, and read transmit packets from, R5_0 TCM or OCM.
 set(EN_V80_R5_PROVIDER_MOVER 0 CACHE STRING "Enable the R5 provider packet mover into R5 TCM and OCM")
+set(EN_V80_R5_PROVIDER_MOVER_SHORT_PULL 0 CACHE STRING "Let the R5 provider mover pull only the start of a response and send zeros for the rest")
 
 # Route the host request window (a 512-bit AXI4 leg of the shell, region 0) into the R5 provider
 # request stream. The window shares the stream with the DMA path. Requires the driver built with
@@ -1116,6 +1117,12 @@ macro(validation_checks_hw)
         if(BUILD_APP)
             message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER belongs to static/shell builds")
         endif()
+    endif()
+    if(NOT EN_V80_R5_PROVIDER_MOVER_SHORT_PULL MATCHES "^[01]$")
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_SHORT_PULL must be 0 or 1")
+    endif()
+    if(EN_V80_R5_PROVIDER_MOVER_SHORT_PULL AND NOT EN_V80_R5_PROVIDER_MOVER)
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_SHORT_PULL requires EN_V80_R5_PROVIDER_MOVER=1")
     endif()
 
     if(NOT EN_V80_R5_PROVIDER_REQUEST_ROUTE MATCHES "^[01]$")
