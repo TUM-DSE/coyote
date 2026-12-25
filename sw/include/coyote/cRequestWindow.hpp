@@ -1,0 +1,88 @@
+/**
+ * This file is part of the Coyote <https://github.com/fpgasystems/Coyote>
+ *
+ * MIT Licence
+ * Copyright (c) 2026, Systems Group, ETH Zurich
+ * All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+#ifndef _COYOTE_CREQUESTWINDOW_HPP_
+#define _COYOTE_CREQUESTWINDOW_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#ifdef __AVX512F__
+#include <immintrin.h>
+#endif
+
+namespace coyote {
+
+/*
+ * Host side of the R5 provider posted request window (hw/hdl/coprocessor/r5_request_window.sv).
+ * The window is mapped write-only at its base address. A request is written as 64 B beats in any
+ * order at beat offsets (beat i at i * 64), then one doorbell write carries the byte count and the
+ * stream ID. Use a write-combining mapping and send with AVX-512 stores when available.
+ */
+namespace request_window {
+    constexpr size_t BEAT_BYTES = 64;
+    constexpr size_t MAX_BEATS = 16;
+    constexpr size_t DOORBELL_OFFSET = MAX_BEATS * BEAT_BYTES;
+    constexpr size_t MAX_BYTES = DOORBELL_OFFSET;
+}
+
+/*
+ * Writes one request of `bytes` from `data` into the window at `window`, then rings the doorbell.
+ * Returns false (and writes nothing) if the request does not fit the window.
+ */
+inline bool sendRequestWindow(volatile uint8_t *window, const void *data, size_t bytes, uint32_t streamId) {
+    if (bytes == 0 || bytes > request_window::MAX_BYTES) return false;
+    const auto *src = static_cast<const uint8_t *>(data);
+    size_t beats = (bytes + request_window::BEAT_BYTES - 1) / request_window::BEAT_BYTES;
+
+    for (size_t beat = 0; beat < beats; beat++) {
+        alignas(64) uint8_t buf[request_window::BEAT_BYTES] = {0};
+        size_t off = beat * request_window::BEAT_BYTES;
+        std::memcpy(buf, src + off, std::min(request_window::BEAT_BYTES, bytes - off));
+        uint8_t *dst = const_cast<uint8_t *>(window + off);
+#ifdef __AVX512F__
+        _mm512_store_si512(dst, _mm512_load_si512(buf));
+#else
+        std::memcpy(dst, buf, request_window::BEAT_BYTES);
+#endif
+    }
+    // Flush the write-combining stores before the doorbell, so the doorbell never passes data.
+#ifdef __AVX512F__
+    _mm_sfence();
+#else
+    std::atomic_thread_fence(std::memory_order_release);
+#endif
+
+    uint32_t doorbell = static_cast<uint32_t>(bytes) | (streamId << 16);
+    *reinterpret_cast<volatile uint32_t *>(window + request_window::DOORBELL_OFFSET) = doorbell;
+    return true;
+}
+
+}
+
+#endif // _COYOTE_CREQUESTWINDOW_HPP_
