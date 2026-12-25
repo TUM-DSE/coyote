@@ -123,6 +123,73 @@ static void store_word_le(uint8_t *bytes, size_t available, uint32_t value) {
     }
 }
 
+static uint32_t load_full_word_le(const uint8_t *bytes) {
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8u) |
+           ((uint32_t)bytes[2] << 16u) | ((uint32_t)bytes[3] << 24u);
+}
+
+static void store_full_word_le(uint8_t *bytes, uint32_t value) {
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8u);
+    bytes[2] = (uint8_t)(value >> 16u);
+    bytes[3] = (uint8_t)(value >> 24u);
+}
+
+/* Reads the data words of receive beat `beat` that lie inside the `bytes`-byte packet,
+ * in offset order, into `output`. Whole words are stored at once; only a final partial
+ * word goes through the byte-count path. Words past the packet end are not read (the RX
+ * data read has no side effect). */
+static bool receive_beat_words(cyt_provider *provider, uint8_t *output, size_t beat,
+                               size_t bytes) {
+    const size_t start = beat * 64u;
+    const size_t end = bytes <= start ? start : (bytes - start < 64u ? bytes : start + 64u);
+    size_t offset;
+    uint32_t value;
+    for (offset = start; offset + 4u <= end; offset += 4u) {
+        if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
+            return false;
+        }
+        store_full_word_le(output + offset, value);
+    }
+    if (offset < end) {
+        if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
+            return false;
+        }
+        store_word_le(output + offset, end - offset, value);
+    }
+    return true;
+}
+
+/* Writes the 16 data words of transmit beat `beat` in offset order: the bytes of the
+ * `length`-byte packet, a final partial word padded with zero bytes, and zero words past
+ * the packet end. */
+static bool send_beat_words(cyt_provider *provider, const uint8_t *input, size_t beat,
+                            size_t length) {
+    const size_t start = beat * 64u;
+    const size_t stop = start + 64u;
+    const size_t end = length <= start ? start : (length - start < 64u ? length : stop);
+    size_t offset;
+    for (offset = start; offset + 4u <= end; offset += 4u) {
+        if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset),
+                     load_full_word_le(input + offset))) {
+            return false;
+        }
+    }
+    if (offset < end) {
+        if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset),
+                     load_word_le(input + offset, end - offset))) {
+            return false;
+        }
+        offset += 4u;
+    }
+    for (; offset < stop; offset += 4u) {
+        if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), 0u)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 enum cyt_provider_result cyt_provider_open(
     const struct cyt_provider_firmware_identity *firmware,
     cyt_provider **provider,
@@ -269,7 +336,6 @@ enum cyt_provider_result cyt_provider_receive(
     uint32_t beats;
     uint32_t bytes;
     size_t beat;
-    size_t word;
     enum cyt_provider_result result;
     uint8_t *output = buffer;
 
@@ -318,17 +384,8 @@ enum cyt_provider_result cyt_provider_receive(
         if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
             return CYT_PROVIDER_PROTOCOL_ERROR;
         }
-        for (word = 0u; word < 16u; ++word) {
-            const size_t offset = beat * 64u + word * 4u;
-            uint32_t value;
-            /* Words past the packet end carry no data; the RX data read has no side effect. */
-            if (offset >= bytes) {
-                continue;
-            }
-            if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
-                return CYT_PROVIDER_BUS_ERROR;
-            }
-            store_word_le(output + offset, bytes - offset < 4u ? bytes - offset : 4u, value);
+        if (!receive_beat_words(provider, output, beat, bytes)) {
+            return CYT_PROVIDER_BUS_ERROR;
         }
     }
     if (!read32(provider, CYT_REG_ACTIVE_GENERATION, &generation_after) ||
@@ -352,7 +409,6 @@ enum cyt_provider_result cyt_provider_send(
     uint32_t tx_status;
     uint32_t token;
     size_t beat;
-    size_t word;
     enum cyt_provider_result result;
 
     if (buffer == (const void *)0 || metadata == (const void *)0 || length == 0u ||
@@ -390,14 +446,8 @@ enum cyt_provider_result cyt_provider_send(
             (void)write32(provider, CYT_REG_TX_CANCEL, token);
             return CYT_PROVIDER_INVALID_ARGUMENT;
         }
-        for (word = 0u; word < 16u; ++word) {
-            const size_t offset = beat * 64u + word * 4u;
-            const size_t available = offset < length ?
-                (length - offset < 4u ? length - offset : 4u) : 0u;
-            const uint32_t value = available == 0u ? 0u : load_word_le(input + offset, available);
-            if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), value)) {
-                return CYT_PROVIDER_BUS_ERROR;
-            }
+        if (!send_beat_words(provider, input, beat, length)) {
+            return CYT_PROVIDER_BUS_ERROR;
         }
         keep = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - UINT64_C(1);
         if (!write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u), (uint32_t)keep) ||
