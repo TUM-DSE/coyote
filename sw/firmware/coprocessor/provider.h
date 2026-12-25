@@ -81,6 +81,13 @@ enum cyt_provider_result cyt_provider_read_status(
     cyt_provider *provider,
     struct cyt_provider_status *status);
 
+/* STATUS only, with the endpoint and binding generations this firmware published and
+ * acknowledged instead of the registers; they equal the registers while STATUS reports
+ * healthy, selected and generation_acknowledged (provider.c). */
+enum cyt_provider_result cyt_provider_read_binding_status(
+    cyt_provider *provider,
+    struct cyt_provider_status *status);
+
 enum cyt_provider_result cyt_provider_receive(
     cyt_provider *provider,
     void *buffer,

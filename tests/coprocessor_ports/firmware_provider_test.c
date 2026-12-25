@@ -864,6 +864,34 @@ static void test_status_reads_fault_only_when_unhealthy(void) {
     puts("status: 3 reads when healthy, 4 with the fault code when not");
 }
 
+/* STATUS alone reports the binding: one read, and the generations equal the registers
+ * the full status read returns while the provider is healthy, selected and acknowledged. */
+static void test_binding_status_is_one_read(void) {
+    mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_status full;
+    struct cyt_provider_status quick;
+    cyt_provider *provider;
+    uint32_t reads;
+
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
+    provider = open_provider(&mock, &identity);
+    assert(cyt_provider_read_status(provider, &full) == CYT_PROVIDER_OK);
+    reads = mock.reads;
+    memset(&quick, 0xa5, sizeof(quick));
+    assert(cyt_provider_read_binding_status(provider, &quick) == CYT_PROVIDER_OK);
+    assert(mock.reads - reads == 1u);
+    assert(full.healthy && full.selected && full.generation_acknowledged);
+    assert(memcmp(&full, &quick, sizeof(full)) == 0);
+
+    mock.fault_code = UINT32_C(0x00020001);
+    reads = mock.reads;
+    assert(cyt_provider_read_binding_status(provider, &quick) == CYT_PROVIDER_OK);
+    assert(!quick.healthy && quick.fault_code == UINT32_C(0x00020001));
+    assert(mock.reads - reads == 2u);
+    puts("binding status: 1 read when healthy, 2 with the fault code when not");
+}
+
 int main(void) {
     test_default_capacity();
     test_negotiated_two_by_four();
@@ -875,6 +903,7 @@ int main(void) {
     test_mover_send_completion();
     test_mover_receive_edges();
     test_status_reads_fault_only_when_unhealthy();
+    test_binding_status_is_one_read();
     puts("firmware_provider_test: PASS");
     return 0;
 }

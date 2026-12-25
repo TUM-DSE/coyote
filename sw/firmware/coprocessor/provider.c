@@ -300,25 +300,7 @@ enum cyt_provider_result cyt_provider_refresh_binding(cyt_provider *provider) {
     return CYT_PROVIDER_OK;
 }
 
-enum cyt_provider_result cyt_provider_read_status(
-    cyt_provider *provider,
-    struct cyt_provider_status *status) {
-    uint32_t raw;
-    if (provider == (void *)0 || status == (void *)0 || !provider->opened ||
-        !read32(provider, CYT_REG_STATUS, &raw) ||
-        !read32(provider, CYT_REG_ENDPOINT_GENERATION, &status->endpoint_generation) ||
-        !read32(provider, CYT_REG_ACTIVE_GENERATION, &status->binding_generation)) {
-        return provider == (void *)0 || status == (void *)0 ? CYT_PROVIDER_INVALID_ARGUMENT
-                                                            : CYT_PROVIDER_BUS_ERROR;
-    }
-    /* STATUS reports HEALTHY only while the fault code is zero (r5_packet_queue_provider.sv:
-     * provider_healthy = identity_valid && fault_code == 0), so a healthy provider's fault
-     * code is zero and is not read. */
-    if ((raw & CYT_STATUS_HEALTHY) != 0u) {
-        status->fault_code = 0u;
-    } else if (!read32(provider, CYT_REG_FAULT, &status->fault_code)) {
-        return CYT_PROVIDER_BUS_ERROR;
-    }
+static void decode_status(uint32_t raw, struct cyt_provider_status *status) {
     status->available = (raw & CYT_STATUS_AVAILABLE) != 0u;
     status->healthy = (raw & CYT_STATUS_HEALTHY) != 0u;
     status->selected = (raw & CYT_STATUS_SELECTED) != 0u;
@@ -327,6 +309,60 @@ enum cyt_provider_result cyt_provider_read_status(
     status->quiesce_acknowledged = (raw & CYT_STATUS_QUIESCE_ACK) != 0u;
     status->idle = (raw & CYT_STATUS_IDLE) != 0u;
     status->aborted = (raw & CYT_STATUS_ABORTED) != 0u;
+}
+
+/* The fault code, read only when STATUS is not healthy: STATUS reports HEALTHY only
+ * while the fault code is zero (r5_packet_queue_provider.sv: provider_healthy =
+ * identity_valid && fault_code == 0). */
+static bool read_fault_code(cyt_provider *provider, uint32_t raw,
+                            struct cyt_provider_status *status) {
+    if ((raw & CYT_STATUS_HEALTHY) != 0u) {
+        status->fault_code = 0u;
+        return true;
+    }
+    return read32(provider, CYT_REG_FAULT, &status->fault_code);
+}
+
+enum cyt_provider_result cyt_provider_read_status(
+    cyt_provider *provider,
+    struct cyt_provider_status *status) {
+    uint32_t raw;
+    if (provider == (void *)0 || status == (void *)0 || !provider->opened ||
+        !read32(provider, CYT_REG_STATUS, &raw) ||
+        !read32(provider, CYT_REG_ENDPOINT_GENERATION, &status->endpoint_generation) ||
+        !read32(provider, CYT_REG_ACTIVE_GENERATION, &status->binding_generation) ||
+        !read_fault_code(provider, raw, status)) {
+        return provider == (void *)0 || status == (void *)0 ? CYT_PROVIDER_INVALID_ARGUMENT
+                                                            : CYT_PROVIDER_BUS_ERROR;
+    }
+    decode_status(raw, status);
+    return CYT_PROVIDER_OK;
+}
+
+/* STATUS alone, with the generations this firmware published and acknowledged. They equal
+ * the provider's registers whenever STATUS reports the provider healthy, selected and the
+ * generation acknowledged (r5_packet_queue_provider.sv):
+ * - GENERATION_ACK is COMMAND_GENERATION == ACTIVE_GENERATION != 0. COMMAND_GENERATION is
+ *   written only by this firmware's acknowledgement (cyt_provider_refresh_binding, which
+ *   records the generation it acknowledged) and is cleared whenever ACTIVE_GENERATION
+ *   changes, the provider is deselected, aborts or is recovered.
+ * - ENDPOINT_GENERATION advances only on this firmware's identity commit
+ *   (cyt_provider_open, which records it), which the provider refuses while selected;
+ *   a recovery clears the identity, so the provider is no longer healthy.
+ * When those three flags are not all set, read the registers with cyt_provider_read_status. */
+enum cyt_provider_result cyt_provider_read_binding_status(
+    cyt_provider *provider,
+    struct cyt_provider_status *status) {
+    uint32_t raw;
+    if (provider == (void *)0 || status == (void *)0 || !provider->opened) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    if (!read32(provider, CYT_REG_STATUS, &raw) || !read_fault_code(provider, raw, status)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    status->endpoint_generation = provider->endpoint_generation;
+    status->binding_generation = provider->binding_generation;
+    decode_status(raw, status);
     return CYT_PROVIDER_OK;
 }
 
