@@ -77,6 +77,13 @@ typedef struct {
     /* A nonzero fault code clears STATUS.HEALTHY, as in the provider RTL. */
     uint32_t fault_code;
     uint32_t fault_reads;
+
+    /* failed reads: the next fail_reads reads of fail_offset fail with fail_error */
+    uint32_t fail_reads;
+    uint16_t fail_offset;
+    enum cyt_provider_result fail_error;
+    enum cyt_provider_result last_error;
+    uint32_t reads_of_fail_offset;
 } mock_provider;
 
 /* Bus addresses for host memory: a mapping keeps the 4 KB page offset, so the
@@ -186,6 +193,14 @@ static void mover_pull(mock_provider *mock, uint32_t value) {
 static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
     mock_provider *mock = context;
     ++mock->reads;
+    if (offset == mock->fail_offset) {
+        ++mock->reads_of_fail_offset;
+        if (mock->fail_reads != 0u) {
+            --mock->fail_reads;
+            mock->last_error = mock->fail_error;
+            return false;
+        }
+    }
     switch (offset) {
     case CYT_REG_MOVER_STATUS:
         *value = (mock->mover_tx_result << 24u) | (UINT32_C(4) << 8u) |
@@ -412,11 +427,17 @@ static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
     return true;
 }
 
+static enum cyt_provider_result mock_read_error(void *context) {
+    mock_provider *mock = context;
+    return mock->last_error;
+}
+
 static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
                             uint8_t transmit_depth, uint8_t stream_max_beats,
                             uint8_t queue_max_beats, uint32_t features) {
     struct cyt_provider_transport transport = {0};
     memset(mock, 0, sizeof(*mock));
+    mock->fail_offset = UINT16_C(0xffff);
     mock->stream_shape = (UINT32_C(6) << 24u) |
                          (uint32_t)stream_max_beats << 16u |
                          (UINT32_C(16) << 8u) | UINT32_C(64);
@@ -892,8 +913,55 @@ static void test_binding_status_is_one_read(void) {
     puts("binding status: 1 read when healthy, 2 with the fault code when not");
 }
 
+/* The provider fails a read closed (SLVERR) when its transport epoch steps between the read's
+ * address and data phases, as a host bind does: one such read is repeated in the new epoch. */
+static void test_epoch_slverr_read_is_repeated(void) {
+    mock_provider mock;
+    struct cyt_provider_identity identity;
+    cyt_provider *provider;
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
+    cyt_provider_install_transport(&(struct cyt_provider_transport){
+        .context = &mock, .read32 = mock_read32, .write32 = mock_write32,
+        .read_error = mock_read_error});
+    provider = open_provider(&mock, &identity);
+
+    mock.fail_offset = CYT_REG_STATUS;
+    mock.fail_error = CYT_PROVIDER_SLVERR;
+    mock.fail_reads = 1u;
+    mock.reads_of_fail_offset = 0u;
+    assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
+    assert(mock.reads_of_fail_offset == 3u); /* failed, repeated, then the acknowledgement check */
+
+    mock.fail_reads = 2u;
+    assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_SLVERR);
+
+    mock.fail_reads = 1u;
+    mock.fail_error = CYT_PROVIDER_BUS_ERROR;
+    mock.reads_of_fail_offset = 0u;
+    assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_BUS_ERROR);
+    assert(mock.reads_of_fail_offset == 1u); /* not an epoch step: no repeat */
+}
+
+/* A transport without the read_error hook keeps reporting a failed read as a bus error. */
+static void test_failed_read_without_hook_is_bus_error(void) {
+    mock_provider mock;
+    struct cyt_provider_identity identity;
+    cyt_provider *provider;
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
+    provider = open_provider(&mock, &identity);
+    mock.fail_offset = CYT_REG_STATUS;
+    mock.fail_error = CYT_PROVIDER_SLVERR;
+    mock.fail_reads = 1u;
+    mock.reads_of_fail_offset = 0u;
+    assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_BUS_ERROR);
+    assert(mock.reads_of_fail_offset == 1u);
+    assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
+}
+
 int main(void) {
     test_default_capacity();
+    test_epoch_slverr_read_is_repeated();
+    test_failed_read_without_hook_is_bus_error();
     test_negotiated_two_by_four();
     test_incoherent_shape_rejected_before_publication();
     test_tx_defaults_match_full_writes();
