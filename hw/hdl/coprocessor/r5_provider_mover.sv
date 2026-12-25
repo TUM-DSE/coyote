@@ -45,12 +45,18 @@
  * One job runs at a time and a pending pull starts before a push. A job whose
  * epoch changed drains its bursts without publishing (no token, pop or commit).
  * Addresses are aligned to the bus width; the provider checks the ranges.
+ *
+ * RX_SUMMARY=1: descriptor word 3 carries the request's nonzero-beat summary: bit b
+ * (b < 32) is set exactly when a byte of beat b below the packet length is nonzero,
+ * taken from the same entry bytes the push writes. Bits of beats at or past 32, or
+ * past the packet, are zero and say nothing. With RX_SUMMARY=0 the word is zero.
  */
 module r5_provider_mover #(
     parameter integer DATA_BITS = 128,
     parameter integer BEAT_BITS = 6,
     parameter integer ENTRY_BYTES = 73,
-    parameter integer STREAM_ID_BITS = 6
+    parameter integer STREAM_ID_BITS = 6,
+    parameter integer RX_SUMMARY = 0
 ) (
     input  logic aclk,
     input  logic aresetn,
@@ -131,7 +137,8 @@ module r5_provider_mover #(
     localparam integer ID_LSB = 576;
     localparam integer LAST_BIT = ID_LSB + STREAM_ID_BITS;
     localparam integer JOB_BITS = 10;
-    // Descriptor image: token, info, generation, zero, then one attribute byte per beat.
+    // Descriptor image: token, info, generation, summary (RX_SUMMARY) or zero, then one
+    // attribute byte per beat.
     localparam integer DESCRIPTOR_BYTES = 80;
 
     localparam logic [7:0] RESULT_OK = 8'd0;
@@ -166,6 +173,7 @@ module r5_provider_mover #(
     logic        job_too_large;
     logic [1:0]  job_error;
     logic [6:0]  attribute [0:63];
+    logic [31:0] rx_nonzero;
     logic [31:0] completion_word;
 
     // Write job: AW and W proceed independently over the same burst split.
@@ -236,6 +244,8 @@ module r5_provider_mover #(
     logic [6:0]                    tx_final_bytes;
     logic                          start_pull;
     logic                          start_push;
+    logic                          entry_nonzero;
+    logic [13:0]                   entry_valid_bytes;
 
     always_comb begin : descriptor
         integer beat;
@@ -245,6 +255,7 @@ module r5_provider_mover #(
         descriptor_image[48 +: 7] = job_beats;
         descriptor_image[62] = job_too_large;
         descriptor_image[64 +: 32] = job_generation;
+        descriptor_image[96 +: 32] = RX_SUMMARY != 0 ? rx_nonzero : 32'd0;
         for (beat = 0; beat < 64; beat = beat + 1)
             descriptor_image[128 + beat*8 +: 8] = {1'b0, attribute[beat]};
     end
@@ -311,6 +322,14 @@ module r5_provider_mover #(
         aw_handshake = m_axi_awvalid && m_axi_awready;
         w_handshake = m_axi_wvalid && m_axi_wready;
         b_handshake = m_axi_bvalid && m_axi_bready;
+
+        // Nonzero summary of the entry being loaded: its bytes below the packet length.
+        entry_valid_bytes = 14'(job_bytes) > {1'b0, 6'(load_entry), 6'd0} ?
+                            14'(job_bytes) - {1'b0, 6'(load_entry), 6'd0} : 14'd0;
+        entry_nonzero = 1'b0;
+        for (integer j = 0; j < 64; j = j + 1)
+            if (14'(j) < entry_valid_bytes && rx_read_data[j*8 +: 8] != 8'd0)
+                entry_nonzero = 1'b1;
 
         entry_advance = state == S_RX_DATA && w_handshake &&
                         (w_lane == LANE_BITS'(LANES - 1) || w_left == 1);
@@ -409,6 +428,8 @@ module r5_provider_mover #(
                 entry_q <= rx_read_data;
                 attribute[load_entry[5:0]] <=
                     {rx_read_data[LAST_BIT], rx_read_data[ID_LSB +: STREAM_ID_BITS]};
+                if (load_entry < 32 && entry_nonzero)
+                    rx_nonzero[load_entry[4:0]] <= 1'b1;
                 load_entry <= load_entry + 1'b1;
                 entry_valid <= 1'b1;
             end else if (entry_advance) begin
@@ -451,6 +472,7 @@ module r5_provider_mover #(
                         entry_fetched <= 1'b0;
                         fetch_entry <= '0;
                         load_entry <= '0;
+                        rx_nonzero <= '0;
                         if (rx_head_bytes > arm_capacity) begin
                             aw_address <= arm_descriptor;
                             aw_left <= beats_for(13'd16);
