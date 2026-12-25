@@ -11,6 +11,13 @@ struct cyt_provider_block {
     uint32_t *data;
 };
 
+/* A run of consecutive 32-bit provider registers that all receive one value. */
+struct cyt_provider_fill {
+    uint16_t offset;
+    uint16_t words;
+    uint32_t value;
+};
+
 struct cyt_provider_transport {
     void *context;
     bool (*read32)(void *context, uint16_t offset, uint32_t *value);
@@ -20,6 +27,11 @@ struct cyt_provider_transport {
      * them, the provider makes one access per word. */
     bool (*read_blocks)(void *context, const struct cyt_provider_block *blocks, size_t count);
     bool (*write_blocks)(void *context, const struct cyt_provider_block *blocks, size_t count);
+    /* Optional background fills. fill_start begins the fills and returns at once;
+     * fill_wait returns when all started fills have completed, with their status. With
+     * them, the provider stages the next response's constant words between requests. */
+    bool (*fill_start)(void *context, const struct cyt_provider_fill *fills, size_t count);
+    bool (*fill_wait)(void *context);
 };
 
 void cyt_provider_install_transport(const struct cyt_provider_transport *transport);

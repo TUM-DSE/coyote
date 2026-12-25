@@ -7,13 +7,14 @@
 /* Packet block copies (CYT_PROVIDER_R5_BLOCKS):
  *   0  one load or store per word (default)
  *   1  LDM/STM of eight words, so the core issues one AXI burst per eight words
- *   2  LPD DMA (ADMA) channels copy between TCM and the provider window
+ *   2  LPD DMA (ADMA) channels copy large blocks between TCM and the provider window;
+ *      small blocks use the core bursts of 1. Channels 4 to 7 also fill the window
+ *      with constant words in the background (write-only mode).
  *   3  as 1, with the RX data and keep/attribute pages mapped Normal non-cacheable by
  *      the MPU (the background region keeps the default map elsewhere)
  * The provider window is reached through a 32-bit AXI4-Lite boundary that splits a
  * burst into single-word accesses, so a burst saves the round trips between the core
- * and the PL, not the provider accesses. The RX data and attribute reads have no side
- * effects. */
+ * and the PL, not the provider accesses. Register reads have no side effects. */
 #ifndef CYT_PROVIDER_R5_BLOCKS
 #define CYT_PROVIDER_R5_BLOCKS 0
 #endif
@@ -71,42 +72,57 @@ static bool r5_write32(void *context, uint16_t offset, uint32_t value) {
 }
 
 #if CYT_PROVIDER_R5_BLOCKS != 0
-static void copy_words_in(uint16_t offset, uint32_t *data, size_t words) {
-    size_t index;
-    for (index = 0u; index < words; ++index) {
-        data[index] = cyt_r5_bus_read32(PROVIDER_BASE + offset + index * 4u);
+/* Copies a block with the core. Bursts (LDM/STM of eight registers) start on an 8-byte
+ * window boundary, so every 64-bit beat carries two whole words; a leading odd word and
+ * the remainder use single accesses. */
+static void cpu_copy(const struct cyt_provider_block *block, bool to_provider) {
+    uint32_t address = PROVIDER_BASE + block->offset;
+    uint32_t *data = block->data;
+    size_t words = block->words;
+#ifndef CYT_PROVIDER_R5_HOST_MODEL
+    if ((address & 4u) != 0u && words != 0u) {
+        if (to_provider) {
+            cyt_r5_bus_write32(address, *data);
+        } else {
+            *data = cyt_r5_bus_read32(address);
+        }
+        address += 4u;
+        ++data;
+        --words;
     }
-}
-
-static void copy_words_out(uint16_t offset, const uint32_t *data, size_t words) {
-    size_t index;
-    for (index = 0u; index < words; ++index) {
-        cyt_r5_bus_write32(PROVIDER_BASE + offset + index * 4u, data[index]);
+    for (; words >= 8u; words -= 8u, address += 32u, data += 8) {
+        if (to_provider) {
+            __asm__ volatile("ldm %0, {r4-r10, r12}\n\tstm %1, {r4-r10, r12}"
+                             :
+                             : "r"(data), "r"(address)
+                             : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "memory");
+        } else {
+            __asm__ volatile("ldm %0, {r4-r10, r12}\n\tstm %1, {r4-r10, r12}"
+                             :
+                             : "r"(address), "r"(data)
+                             : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "memory");
+        }
+    }
+#endif
+    for (; words != 0u; --words, address += 4u, ++data) {
+        if (to_provider) {
+            cyt_r5_bus_write32(address, *data);
+        } else {
+            *data = cyt_r5_bus_read32(address);
+        }
     }
 }
 #endif
 
 #define R5_BURST_BLOCKS (CYT_PROVIDER_R5_BLOCKS == 1 || CYT_PROVIDER_R5_BLOCKS == 3)
 
-#if R5_BURST_BLOCKS && !defined(CYT_PROVIDER_R5_HOST_MODEL)
-/* One LDM or STM of eight registers per eight words. Block offsets are 8-byte aligned,
- * so every 64-bit beat of the burst carries two whole words. */
+#if R5_BURST_BLOCKS
 static bool r5_read_blocks(void *context, const struct cyt_provider_block *blocks, size_t count) {
     size_t block;
     (void)context;
     R5_DSB();
     for (block = 0u; block < count; ++block) {
-        const volatile uint32_t *source =
-            (const volatile uint32_t *)(uintptr_t)(PROVIDER_BASE + blocks[block].offset);
-        uint32_t *target = blocks[block].data;
-        size_t words = blocks[block].words;
-        for (; words >= 8u; words -= 8u, source += 8, target += 8) {
-            __asm__ volatile("ldm %0, {r4-r10, r12}\n\tstm %1, {r4-r10, r12}"
-                             :
-                             : "r"(source), "r"(target)
-                             : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "memory");
-        }
-        copy_words_in((uint16_t)((uintptr_t)source - PROVIDER_BASE), target, words);
+        cpu_copy(&blocks[block], false);
     }
     R5_DSB();
     return true;
@@ -116,17 +132,7 @@ static bool r5_write_blocks(void *context, const struct cyt_provider_block *bloc
     size_t block;
     (void)context;
     for (block = 0u; block < count; ++block) {
-        volatile uint32_t *target =
-            (volatile uint32_t *)(uintptr_t)(PROVIDER_BASE + blocks[block].offset);
-        const uint32_t *source = blocks[block].data;
-        size_t words = blocks[block].words;
-        for (; words >= 8u; words -= 8u, source += 8, target += 8) {
-            __asm__ volatile("ldm %0, {r4-r10, r12}\n\tstm %1, {r4-r10, r12}"
-                             :
-                             : "r"(source), "r"(target)
-                             : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "memory");
-        }
-        copy_words_out((uint16_t)((uintptr_t)target - PROVIDER_BASE), source, words);
+        cpu_copy(&blocks[block], true);
     }
     return true;
 }
@@ -158,6 +164,8 @@ static void mpu_map_rx_normal(void) {
 #define ADMA_BASE UINT32_C(0xffa80000)
 #define ADMA_CHANNEL_STRIDE UINT32_C(0x10000)
 #define ADMA_CHANNELS 4u
+#define ADMA_FILL_CHANNEL0 4u
+#define ADMA_FILL_CHANNELS 4u
 #define ADMA_ISR UINT32_C(0x100)
 #define ADMA_IDS UINT32_C(0x10c)
 #define ADMA_CTRL0 UINT32_C(0x110)
@@ -170,6 +178,8 @@ static void mpu_map_rx_normal(void) {
 #define ADMA_DST_WORD1 UINT32_C(0x13c)
 #define ADMA_DST_WORD2 UINT32_C(0x140)
 #define ADMA_DST_WORD3 UINT32_C(0x144)
+#define ADMA_WR_ONLY_WORD0 UINT32_C(0x148)
+#define ADMA_CTRL0_WRITE_ONLY UINT32_C(0x10)
 #define ADMA_CTRL2 UINT32_C(0x200)
 #define ADMA_ISR_ALL UINT32_C(0xfff)
 #define ADMA_ISR_DONE UINT32_C(0x400)
@@ -180,19 +190,29 @@ static void mpu_map_rx_normal(void) {
 #define ADMA_DATA_ATTR_VALUE ((UINT32_C(1) << 26) | (UINT32_C(2) << 22) | (UINT32_C(0xf) << 14) | \
                               (UINT32_C(1) << 12) | (UINT32_C(2) << 8) | UINT32_C(0xf))
 #define ADMA_POLLS UINT32_C(1000000)
+/* Smaller blocks cost less as core bursts than as a DMA set-up and completion poll. */
+#ifndef CYT_PROVIDER_R5_ADMA_MIN_WORDS
+#define CYT_PROVIDER_R5_ADMA_MIN_WORDS 32u
+#endif
 
 static uint32_t adma_register(unsigned channel, uint32_t offset) {
     return ADMA_BASE + channel * ADMA_CHANNEL_STRIDE + offset;
 }
 
+/* Fill channels in use since the last r5_fill_wait. */
+static unsigned adma_fills_active;
+
 static void adma_initialize(void) {
     unsigned channel;
-    for (channel = 0u; channel < ADMA_CHANNELS; ++channel) {
+    adma_fills_active = 0u;
+    for (channel = 0u; channel < ADMA_FILL_CHANNEL0 + ADMA_FILL_CHANNELS; ++channel) {
         cyt_r5_bus_write32(adma_register(channel, ADMA_CTRL2), 0u);
         cyt_r5_bus_write32(adma_register(channel, ADMA_IDS), ADMA_ISR_ALL);
         cyt_r5_bus_write32(adma_register(channel, ADMA_ISR), ADMA_ISR_ALL);
-        /* Simple mode, read and write, no over-fetch. */
-        cyt_r5_bus_write32(adma_register(channel, ADMA_CTRL0), 0u);
+        /* Simple mode, no over-fetch: read and write on the copy channels, write-only on
+         * the fill channels. */
+        cyt_r5_bus_write32(adma_register(channel, ADMA_CTRL0),
+                           channel >= ADMA_FILL_CHANNEL0 ? ADMA_CTRL0_WRITE_ONLY : 0u);
         cyt_r5_bus_write32(adma_register(channel, ADMA_DATA_ATTR), ADMA_DATA_ATTR_VALUE);
         cyt_r5_bus_write32(adma_register(channel, ADMA_SRC_WORD1), 0u);
         cyt_r5_bus_write32(adma_register(channel, ADMA_SRC_WORD3), 0u);
@@ -223,48 +243,100 @@ static bool adma_wait(unsigned channel) {
     return false;
 }
 
-/* Each block goes to its own channel. The DMA moves an even number of words, so every
- * 64-bit beat into the 32-bit provider boundary has whole words; an odd last word and
- * blocks outside TCM and OCM use single accesses. */
+/* Blocks of at least CYT_PROVIDER_R5_ADMA_MIN_WORDS words in TCM or OCM go to the DMA, up
+ * to one per channel at a time; the core copies the others while the DMA runs. The DMA
+ * starts on an 8-byte window boundary and moves an even number of words, so every 64-bit
+ * beat into the 32-bit provider boundary has whole words; the core copies the words
+ * before and after that span. */
 static bool adma_blocks(const struct cyt_provider_block *blocks, size_t count, bool to_provider) {
-    bool started[ADMA_CHANNELS] = {false};
+    size_t next = 0u;
     bool ok = true;
-    unsigned channel;
 
-    if (count > ADMA_CHANNELS) {
+    R5_DSB();
+    while (next < count) {
+        unsigned channels = 0u;
+        unsigned channel;
+        for (; next < count && channels < ADMA_CHANNELS; ++next) {
+            const struct cyt_provider_block *block = &blocks[next];
+            const size_t head = (block->offset & 4u) != 0u ? 1u : 0u;
+            const size_t span = block->words > head ? (block->words - head) & ~(size_t)1u : 0u;
+            const uint32_t memory =
+                span >= CYT_PROVIDER_R5_ADMA_MIN_WORDS ? cyt_r5_dma_address(block->data + head) : 0u;
+            const uint32_t window = PROVIDER_BASE + block->offset + (uint32_t)head * 4u;
+            struct cyt_provider_block rest;
+            if (memory == 0u) {
+                cpu_copy(block, to_provider);
+                continue;
+            }
+            if (to_provider) {
+                adma_start(channels, memory, window, (uint32_t)span * 4u);
+            } else {
+                adma_start(channels, window, memory, (uint32_t)span * 4u);
+            }
+            ++channels;
+            rest = (struct cyt_provider_block){block->offset, (uint16_t)head, block->data};
+            cpu_copy(&rest, to_provider);
+            rest = (struct cyt_provider_block){
+                (uint16_t)(block->offset + (head + span) * 4u),
+                (uint16_t)(block->words - head - span), block->data + head + span};
+            cpu_copy(&rest, to_provider);
+        }
+        for (channel = 0u; channel < channels; ++channel) {
+            if (!adma_wait(channel)) {
+                ok = false;
+            }
+        }
+    }
+    R5_DSB();
+    return ok;
+}
+
+/* Each fill goes to its own fill channel and is not waited for. The DMA part starts on
+ * an 8-byte window boundary and has an even word count; the core writes the words
+ * before and after it. */
+static bool r5_fill_start(void *context, const struct cyt_provider_fill *fills, size_t count) {
+    size_t index;
+    (void)context;
+    if (count > ADMA_FILL_CHANNELS || adma_fills_active != 0u) {
         return false;
     }
     R5_DSB();
-    for (channel = 0u; channel < count; ++channel) {
-        const struct cyt_provider_block *block = &blocks[channel];
-        const uint32_t memory = cyt_r5_dma_address(block->data);
-        const uint32_t window = PROVIDER_BASE + block->offset;
-        const uint32_t bytes = (uint32_t)(block->words & ~1u) * 4u;
-        if (memory == 0u || bytes == 0u) {
-            continue;
+    for (index = 0u; index < count; ++index) {
+        const struct cyt_provider_fill *fill = &fills[index];
+        const unsigned channel = ADMA_FILL_CHANNEL0 + (unsigned)index;
+        const size_t head = (fill->offset & 4u) != 0u ? 1u : 0u;
+        const size_t span = fill->words > head ? (fill->words - head) & ~(size_t)1u : 0u;
+        size_t word;
+        if (span != 0u) {
+            unsigned lane;
+            for (lane = 0u; lane < 4u; ++lane) {
+                cyt_r5_bus_write32(adma_register(channel, ADMA_WR_ONLY_WORD0 + lane * 4u),
+                                   fill->value);
+            }
+            adma_start(channel, 0u, PROVIDER_BASE + fill->offset + (uint32_t)head * 4u,
+                       (uint32_t)span * 4u);
+            adma_fills_active |= 1u << index;
         }
-        if (to_provider) {
-            adma_start(channel, memory, window, bytes);
-        } else {
-            adma_start(channel, window, memory, bytes);
-        }
-        started[channel] = true;
-    }
-    for (channel = 0u; channel < count; ++channel) {
-        const struct cyt_provider_block *block = &blocks[channel];
-        const size_t first = started[channel] ? (block->words & ~1u) : 0u;
-        const uint16_t offset = (uint16_t)(block->offset + first * 4u);
-        if (to_provider) {
-            copy_words_out(offset, block->data + first, block->words - first);
-        } else {
-            copy_words_in(offset, block->data + first, block->words - first);
+        for (word = 0u; word < fill->words; ++word) {
+            if (word < head || word >= head + span) {
+                cyt_r5_bus_write32(PROVIDER_BASE + fill->offset + (uint32_t)word * 4u, fill->value);
+            }
         }
     }
-    for (channel = 0u; channel < count; ++channel) {
-        if (started[channel] && !adma_wait(channel)) {
+    return true;
+}
+
+static bool r5_fill_wait(void *context) {
+    bool ok = true;
+    unsigned index;
+    (void)context;
+    for (index = 0u; index < ADMA_FILL_CHANNELS; ++index) {
+        if ((adma_fills_active & (1u << index)) != 0u &&
+            !adma_wait(ADMA_FILL_CHANNEL0 + index)) {
             ok = false;
         }
     }
+    adma_fills_active = 0u;
     R5_DSB();
     return ok;
 }
@@ -285,12 +357,14 @@ void cyt_provider_install_r5_transport(void) {
         .context = (void *)0,
         .read32 = r5_read32,
         .write32 = r5_write32,
-#if R5_BURST_BLOCKS && !defined(CYT_PROVIDER_R5_HOST_MODEL)
+#if R5_BURST_BLOCKS
         .read_blocks = r5_read_blocks,
         .write_blocks = r5_write_blocks,
 #elif CYT_PROVIDER_R5_BLOCKS == 2
         .read_blocks = r5_read_blocks,
         .write_blocks = r5_write_blocks,
+        .fill_start = r5_fill_start,
+        .fill_wait = r5_fill_wait,
 #endif
     };
 #if CYT_PROVIDER_R5_BLOCKS == 2

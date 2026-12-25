@@ -7,9 +7,19 @@ struct cyt_provider {
     uint32_t binding_generation;
     uint16_t maximum_packet_beats;
     bool opened;
+    /* An open transmit stage, filled with a zero response of this length and stream id,
+     * or (prestage_due) one to open at the next receive. */
+    bool prestaged;
+    bool prestage_due;
+    uint32_t prestage_token;
+    size_t prestage_length;
+    uint8_t prestage_id;
 };
 
 static struct cyt_provider singleton;
+
+static void cancel_prestage(cyt_provider *provider);
+static void prestage(cyt_provider *provider, uint32_t token, size_t length, uint8_t id);
 static struct cyt_provider_transport installed_transport;
 static bool transport_installed;
 
@@ -218,6 +228,8 @@ enum cyt_provider_result cyt_provider_open(
 
     singleton.transport = installed_transport;
     singleton.opened = false;
+    singleton.prestaged = false;
+    singleton.prestage_due = false;
     singleton.binding_generation = 0u;
     if (!read32(&singleton, CYT_REG_MAGIC, &magic) ||
         !read32(&singleton, CYT_REG_VERSION, &version) ||
@@ -283,6 +295,7 @@ enum cyt_provider_result cyt_provider_refresh_binding(cyt_provider *provider) {
     if (provider == (void *)0 || !provider->opened) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
     }
+    cancel_prestage(provider);
     if (!read32(provider, CYT_REG_STATUS, &status) ||
         !read32(provider, CYT_REG_ACTIVE_GENERATION, &generation)) {
         return CYT_PROVIDER_BUS_ERROR;
@@ -404,6 +417,11 @@ enum cyt_provider_result cyt_provider_receive(
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
+    if (provider->prestage_due) {
+        provider->prestage_due = false;
+        prestage(provider, provider->prestage_token, provider->prestage_length,
+                 provider->prestage_id);
+    }
     for (;;) {
         if (!read32(provider, CYT_REG_RX_STATUS, &rx_status)) {
             return CYT_PROVIDER_BUS_ERROR;
@@ -506,6 +524,139 @@ static enum cyt_provider_result stage_blocks(
                : CYT_PROVIDER_BUS_ERROR;
 }
 
+/* The stream id of every beat, or 64 when the beats differ or an id is out of range. */
+static uint8_t packet_id(const struct cyt_provider_packet_metadata *metadata, size_t beats) {
+    size_t beat;
+    for (beat = 0u; beat < beats; ++beat) {
+        if (metadata->beat_id[beat] >= 64u || metadata->beat_id[beat] != metadata->beat_id[0]) {
+            return 64u;
+        }
+    }
+    return metadata->beat_id[0];
+}
+
+/* Pre-staging. A transmit stage stays open between commits, and every word of a packet
+ * must be written in the stage that commits it (provider RTL), so right after a commit
+ * the next stage is filled in the background with a response of the same length and
+ * stream id whose data words are zero. The next send of that shape writes only its
+ * nonzero words and commits with the token the provider will expect. */
+static void prestage(cyt_provider *provider, uint32_t token, size_t length, uint8_t id) {
+    const size_t beats = (length + 63u) / 64u;
+    const size_t tail = length & 63u;
+    const struct cyt_provider_fill fills[3] = {
+        {CYT_TX_DATA_BASE, (uint16_t)(beats * 16u), 0u},
+        {CYT_TX_KEEP_BASE, (uint16_t)(2u * (tail != 0u ? beats - 1u : beats)), UINT32_MAX},
+        {CYT_TX_ATTR_BASE, (uint16_t)(beats - 1u), id},
+    };
+    provider->prestaged = false;
+    if (provider->transport.fill_start == (void *)0 || id >= 64u ||
+        !write32(provider, CYT_REG_TX_BEATS, (uint32_t)beats) ||
+        !provider->transport.fill_start(provider->transport.context, fills, 3u)) {
+        return;
+    }
+    if (tail != 0u) {
+        const uint64_t keep = (UINT64_C(1) << tail) - UINT64_C(1);
+        (void)write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + (beats - 1u) * 8u), (uint32_t)keep);
+        (void)write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + (beats - 1u) * 8u + 4u),
+                      (uint32_t)(keep >> 32u));
+    }
+    (void)write32(provider, (uint16_t)(CYT_TX_ATTR_BASE + (beats - 1u) * 4u),
+                  (uint32_t)id | (UINT32_C(1) << 6u));
+    provider->prestaged = true;
+    provider->prestage_token = token;
+    provider->prestage_length = length;
+    provider->prestage_id = id;
+}
+
+/* Asks for the next stage to be pre-staged at the next receive, which runs while the
+ * response travels to the host and before the next request arrives. */
+static void prestage_later(cyt_provider *provider, uint32_t token, size_t length, uint8_t id) {
+    provider->prestage_due = provider->transport.fill_start != (void *)0 && id < 64u;
+    provider->prestage_token = token;
+    provider->prestage_length = length;
+    provider->prestage_id = id;
+}
+
+/* Closes a pre-staged stage once its fill has finished. */
+static void cancel_prestage(cyt_provider *provider) {
+    uint32_t token;
+    provider->prestage_due = false;
+    if (!provider->prestaged) {
+        return;
+    }
+    provider->prestaged = false;
+    (void)provider->transport.fill_wait(provider->transport.context);
+    if (read32(provider, CYT_REG_TX_TOKEN, &token)) {
+        (void)write32(provider, CYT_REG_TX_CANCEL, token);
+    }
+}
+
+#define NONZERO_BLOCKS 16u
+
+/* Writes the runs of nonzero words of a packet (a zero word is already staged). */
+static bool write_nonzero_words(cyt_provider *provider, const uint8_t *input, size_t length) {
+    const uint32_t *words = (const uint32_t *)(const void *)input;
+    const size_t whole = length / 4u;
+    struct cyt_provider_block blocks[NONZERO_BLOCKS];
+    size_t count = 0u;
+    size_t word = 0u;
+    while (word < whole) {
+        size_t end;
+        if (words[word] == 0u) {
+            ++word;
+            continue;
+        }
+        for (end = word + 1u; end < whole && words[end] != 0u; ++end) {
+        }
+        blocks[count++] = (struct cyt_provider_block){
+            (uint16_t)(CYT_TX_DATA_BASE + word * 4u), (uint16_t)(end - word),
+            (uint32_t *)(uintptr_t)&words[word]};
+        word = end;
+        if (count == NONZERO_BLOCKS &&
+            !provider->transport.write_blocks(provider->transport.context, blocks, count)) {
+            return false;
+        }
+        count = count == NONZERO_BLOCKS ? 0u : count;
+    }
+    if (count != 0u &&
+        !provider->transport.write_blocks(provider->transport.context, blocks, count)) {
+        return false;
+    }
+    if (whole * 4u != length) {
+        const uint32_t value = load_word_le(input + whole * 4u, length - whole * 4u);
+        if (value != 0u && !write32(provider, (uint16_t)(CYT_TX_DATA_BASE + whole * 4u), value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Sends through the pre-staged stage when the packet has its shape. Returns false, with
+ * the stage cancelled, when the packet does not fit it or the commit is refused (for
+ * example after a binding change cleared the stage); the caller then stages in full. */
+static bool send_prestaged(
+    cyt_provider *provider,
+    const uint8_t *input,
+    size_t length,
+    const struct cyt_provider_packet_metadata *metadata) {
+    const uint32_t token = provider->prestage_token;
+    const uint8_t id = provider->prestage_id;
+    provider->prestaged = false;
+    /* The background fill must finish before any word of this packet is written. */
+    if (!provider->transport.fill_wait(provider->transport.context) ||
+        length != provider->prestage_length ||
+        packet_id(metadata, (length + 63u) / 64u) != id ||
+        !write_nonzero_words(provider, input, length) ||
+        !write32(provider, CYT_REG_TX_COMMIT, token) ||
+        read_last_result(provider) != CYT_PROVIDER_OK) {
+        provider->prestaged = true;
+        cancel_prestage(provider);
+        return false;
+    }
+    prestage_later(provider, token + 1u, length, id);
+    return true;
+}
+
 enum cyt_provider_result cyt_provider_send(
     cyt_provider *provider,
     const void *buffer,
@@ -530,6 +681,11 @@ enum cyt_provider_result cyt_provider_send(
     if (beats > provider->maximum_packet_beats) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
     }
+    if (provider->prestaged && block_writes(provider, input) &&
+        send_prestaged(provider, input, length, metadata)) {
+        return CYT_PROVIDER_OK;
+    }
+    cancel_prestage(provider);
     for (;;) {
         if (!read32(provider, CYT_REG_TX_STATUS, &tx_status)) {
             return CYT_PROVIDER_BUS_ERROR;
@@ -554,8 +710,14 @@ enum cyt_provider_result cyt_provider_send(
         if (result != CYT_PROVIDER_OK) {
             return result;
         }
-        return write32(provider, CYT_REG_TX_COMMIT, token) ? read_last_result(provider)
-                                                           : CYT_PROVIDER_BUS_ERROR;
+        if (!write32(provider, CYT_REG_TX_COMMIT, token)) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        result = read_last_result(provider);
+        if (result == CYT_PROVIDER_OK) {
+            prestage_later(provider, token + 1u, length, packet_id(metadata, beats));
+        }
+        return result;
     }
     for (beat = 0u; beat < beats; ++beat) {
         uint64_t keep;
@@ -688,6 +850,8 @@ enum cyt_provider_result cyt_provider_ack_quiesce(cyt_provider *provider) {
     if (result != CYT_PROVIDER_OK && result != CYT_PROVIDER_QUIESCING) {
         return result;
     }
+    /* An open transmit stage blocks the acknowledgement. */
+    cancel_prestage(provider);
     if (!write32(provider, CYT_REG_QUIESCE_ACK, provider->binding_generation)) {
         return CYT_PROVIDER_BUS_ERROR;
     }
