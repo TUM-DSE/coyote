@@ -658,6 +658,24 @@ int vfpga_dev_mmap(struct file *file, struct vm_area_struct *vma) {
 
     vma->vm_page_prot = vma->vm_pgoff == MMAP_CTRL_WC ?
         pgprot_writecombine(vma->vm_page_prot) : pgprot_noncached(vma->vm_page_prot);
+#ifdef CYT_R5_REQUEST_ROUTE
+    if (vma->vm_pgoff == MMAP_REQUEST_WINDOW) {
+        vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+        int ret_val = remap_pfn_range(
+            vma,
+            vma->vm_start,
+            (device->bd_data->bar_phys_addr[BAR_SHELL_CONFIG] + REQUEST_WINDOW_OFFS) >> PAGE_SHIFT,
+            REQUEST_WINDOW_SIZE,
+            vma->vm_page_prot
+        );
+        if (ret_val) {
+            pr_warn("remap_pfn_range failed for request window, ret_val: %d\n", ret_val);
+            return -EIO;
+        } else {
+            return 0;
+        }
+    }
+#endif
 
     // Memory map user registers (CSR) in vFPGAs; the ones parsed from axi_ctrl interface in the vFPGA
     if (vma->vm_pgoff == MMAP_CTRL || vma->vm_pgoff == MMAP_CTRL_WC) {

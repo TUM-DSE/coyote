@@ -31,6 +31,7 @@
           rpu-direct-control = check "/tests/rpu_direct_control/check.nix";
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           driver-module = check "/tests/driver/check.nix";
+          driver-module-request-route = check "/tests/driver/request-route-check.nix";
         }
       );
     };

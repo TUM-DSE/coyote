@@ -52,18 +52,18 @@ namespace request_window {
     constexpr size_t MAX_BEATS = 16;
     constexpr size_t DOORBELL_OFFSET = MAX_BEATS * BEAT_BYTES;
     constexpr size_t MAX_BYTES = DOORBELL_OFFSET;
+    constexpr size_t REGION_BYTES = 4096;
 }
 
 /*
- * Maps the user CSR region of vFPGA `fd` write-combining and returns the window at
- * `windowOffset` within it. The window must lie inside CTRL_REGION_SIZE.
+ * Maps the request window of vFPGA `fd` write-combining (MMAP_REQUEST_WINDOW, a driver built with
+ * EN_V80_R5_PROVIDER_REQUEST_ROUTE). Returns the window base.
  */
-inline volatile uint8_t *mapRequestWindow(int fd, size_t windowOffset) {
-    if (windowOffset + request_window::DOORBELL_OFFSET + request_window::BEAT_BYTES > CTRL_REGION_SIZE)
-        throw std::runtime_error("ERROR: request window does not fit the control region");
-    void *base = mmap(nullptr, CTRL_REGION_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, MMAP_CTRL_WC);
+inline volatile uint8_t *mapRequestWindow(int fd) {
+    void *base = mmap(nullptr, request_window::REGION_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+                      MMAP_REQUEST_WINDOW);
     if (base == MAP_FAILED) throw std::runtime_error("ERROR: request window mmap failed");
-    return static_cast<volatile uint8_t *>(base) + windowOffset;
+    return static_cast<volatile uint8_t *>(base);
 }
 
 /*

@@ -310,6 +310,10 @@ extern bool en_hmm;
 
 #define VFPGA_CTRL_CNFG_AVX_SIZE 256 * 1024
 #define VFPGA_CTRL_CNFG_AVX_OFFS 0x1000000
+/* R5 provider request window: a 4 KB 512-bit AXI4 leg of the shell at BAR_SHELL_CONFIG
+ * + REQUEST_WINDOW_OFFS. Must match the request-route segment in hw/bd/versal/cr_ctrl.tcl. */
+#define REQUEST_WINDOW_OFFS 0x2000000
+#define REQUEST_WINDOW_SIZE 0x1000
 
 /*
  * Various values that can be written to the above control registers
@@ -412,6 +416,9 @@ extern bool en_hmm;
 #define MMAP_CTRL 0x3
 // Write-combining view of the same user CSR region as MMAP_CTRL (posted writes).
 #define MMAP_CTRL_WC 0x5
+// Write-combining view of the R5 provider request window (opt-in shell route, see
+// EN_V80_R5_PROVIDER_REQUEST_ROUTE). Built only with CYT_R5_REQUEST_ROUTE.
+#define MMAP_REQUEST_WINDOW 0x6
 // AMC (AVED management controller) shared-memory window. Maps the V80's DDR4
 // aperture in BAR_SHELL_CONFIG (BAR4) so a host app can reach the AMC's GCQ
 // mailbox ring + partition table while the driver stays loaded (i.e. use the

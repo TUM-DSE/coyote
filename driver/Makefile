@@ -77,6 +77,10 @@ KERNELDIR ?= /lib/modules/$(shell uname -r)/build
 
 BUILD_DIR := $(shell pwd)/build
 ccflags-y += -std=gnu11 -Wno-declaration-after-statement
+# Opt-in R5 provider request window mapping (MMAP_REQUEST_WINDOW); match the shell build.
+ifeq ($(EN_V80_R5_PROVIDER_REQUEST_ROUTE),1)
+ccflags-y += -DCYT_R5_REQUEST_ROUTE
+endif
 ccflags-y += -I$(src)/include -I$(src)/include/reconfig -I$(src)/include/vfpga -I$(src)/include/platform
 
 # To avoid polluting the source files with a bunch of build (*.o, *.mod etc.) files, the source files are temporarily copied to the build folder for compilation

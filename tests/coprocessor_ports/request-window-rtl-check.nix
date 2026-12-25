@@ -42,5 +42,14 @@ pkgs.runCommand "coyote-r5-request-window-rtl-sim" {
   ./route-obj/sim | tee route-sim.log
   grep -Fx 'r5_request_route_tb: PASS' route-sim.log
 
+  # Host helper: sendRequestWindow against a plain buffer, generic and AVX-512 builds. The two
+  # warnings it disables come from existing sw/include/coyote/cDefs.hpp code.
+  g++ -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-strict-aliasing \
+    -I${coyoteRoot}/sw/include ${coyoteRoot}/tests/coprocessor_ports/request_window_test.cpp -o host-window
+  ./host-window | tee host-window.log
+  grep -Fx 'r5_request_window_test: PASS' host-window.log
+  g++ -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-strict-aliasing -mavx512f \
+    -I${coyoteRoot}/sw/include ${coyoteRoot}/tests/coprocessor_ports/request_window_test.cpp -o host-window-avx512
+
   touch "$out"
 ''
