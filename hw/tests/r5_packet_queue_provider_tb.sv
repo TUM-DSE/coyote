@@ -481,10 +481,10 @@ module r5_packet_queue_provider_tb;
 
     // Response beats captured from the transmit stream. Bank 0 holds the full-write
     // path and bank 1 the stage-defaults path, so both wire streams can be compared.
-    logic [511:0] wire_data [0:127];
-    logic [63:0] wire_keep [0:127];
-    logic [5:0] wire_id [0:127];
-    logic wire_last [0:127];
+    logic [511:0] wire_data [0:255];
+    logic [63:0] wire_keep [0:255];
+    logic [5:0] wire_id [0:255];
+    logic wire_last [0:255];
 
     // A response-shaped beat: three leading beats and the final beat carry data, the
     // rest are zero, and lanes with index 3 mod 5 are zero inside data beats.
@@ -501,6 +501,70 @@ module r5_packet_queue_provider_tb;
             end
         end
     endfunction
+
+    // Packet beats with a seed-dependent zero lane pattern. Zero lanes differ between
+    // seeds, so a reused packet slot must clear the lanes a new stage leaves unwritten.
+    function automatic logic [511:0] packet_beat(input integer seed, input integer beat);
+        integer beat_lane;
+        begin
+            packet_beat = '0;
+            for (beat_lane = 0; beat_lane < 16; beat_lane = beat_lane + 1) begin
+                if (beat_lane % 5 != seed % 5)
+                    packet_beat[beat_lane*32 +: 32] =
+                        {seed[7:0], beat[7:0], beat_lane[7:0], 8'h5a} ^ 32'h0100_0001;
+            end
+        end
+    endfunction
+
+    function automatic logic [63:0] tail_mask(input integer bytes);
+        begin
+            tail_mask = bytes == 64 ? ~64'd0 : (64'd1 << bytes) - 64'd1;
+        end
+    endfunction
+
+    // Random backpressure stands in for the C2H-side consumer. Beats land in the wire
+    // arrays from index base, so a short packet and a long one can share one drain.
+    task automatic capture_backpressured(input integer beats, input integer base);
+        integer received;
+        integer timeout;
+        begin
+            received = 0;
+            timeout = 0;
+            while (received < beats && timeout < 40000) begin
+                @(negedge clk);
+                response_tready = lfsr[3] | lfsr[11];
+                @(posedge clk);
+                if (response_tvalid && response_tready) begin
+                    wire_data[base + received] = response_tdata;
+                    wire_keep[base + received] = response_tkeep;
+                    wire_id[base + received] = response_tid;
+                    wire_last[base + received] = response_tlast;
+                    received = received + 1;
+                end
+                timeout = timeout + 1;
+            end
+            assert(received == beats) else $fatal(1, "backpressured response timeout");
+            @(negedge clk);
+            response_tready = 1'b0;
+        end
+    endtask
+
+    // A committed packet must arrive with its exact beats, last flags and byte count.
+    task automatic check_packet(input integer base, input integer beats, input integer seed,
+                                input logic [5:0] id, input integer tail);
+        integer beat;
+        logic [511:0] expected_data;
+        begin
+            for (beat = 0; beat < beats; beat = beat + 1) begin
+                expected_data = packet_beat(seed, beat);
+                assert(wire_data[base + beat] == expected_data &&
+                       wire_id[base + beat] == id &&
+                       wire_last[base + beat] == (beat == beats - 1) &&
+                       wire_keep[base + beat] == ((beat == beats - 1) ? tail_mask(tail) : ~64'd0))
+                    else $fatal(1, "short-commit beat mismatch: seed %0d beat %0d", seed, beat);
+            end
+        end
+    endtask
 
     task automatic capture_response(input integer beats, input integer bank);
         integer received;
@@ -884,6 +948,70 @@ module r5_packet_queue_provider_tb;
                    wire_keep[index] == (index == 55 ? ((64'd1 << 46) - 1'b1) : ~64'd0))
                 else $fatal(1, "defaults wire differs from the full-write wire at beat %0d", index);
         end
+
+        // Short commits: four two-beat packets, 128 B and 92 B, with the full-write and
+        // stage-defaults paths, committed back to back. The stream is drained under random
+        // backpressure and each beat is checked. A 56-beat packet then follows on the same
+        // stream, with its partial final beat.
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd2, 0, 2'b00);
+        stage_response_beat(0, packet_beat(8'h31, 0), ~64'd0, 6'd21, 1'b0);
+        stage_response_beat(1, packet_beat(8'h31, 1), ~64'd0, 6'd21, 1'b1);
+        axil_write(16'h014c, token, 1, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd2, 2, 2'b00);
+        stage_response_beat(0, packet_beat(8'h32, 0), ~64'd0, 6'd22, 1'b0);
+        stage_response_beat(1, packet_beat(8'h32, 1), tail_mask(28), 6'd22, 1'b1);
+        axil_write(16'h014c, token, 0, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd2, 1, 2'b00);
+        axil_write(16'h015c, 32'h0000_0117, 0, 2'b00);
+        for (index = 0; index < 2; index = index + 1) begin
+            beat_data = packet_beat(8'h33, index);
+            for (lane = 0; lane < 16; lane = lane + 1)
+                if (beat_data[lane*32 +: 32] != 32'd0)
+                    axil_write(16'h3000 + index * 64 + lane * 4,
+                               beat_data[lane*32 +: 32], lane % 3, 2'b00);
+        end
+        axil_write(16'h014c, token, 2, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd2, 0, 2'b00);
+        axil_write(16'h015c, 32'h0000_0118, 1, 2'b00);
+        for (index = 0; index < 2; index = index + 1) begin
+            beat_data = packet_beat(8'h34, index);
+            for (lane = 0; lane < 16; lane = lane + 1)
+                if (beat_data[lane*32 +: 32] != 32'd0)
+                    axil_write(16'h3000 + index * 64 + lane * 4,
+                               beat_data[lane*32 +: 32], lane % 3, 2'b00);
+        end
+        stage_response_keep(1, tail_mask(28));
+        axil_write(16'h014c, token, 2, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+
+        capture_backpressured(8, 0);
+        check_packet(0, 2, 8'h31, 6'd21, 64);
+        check_packet(2, 2, 8'h32, 6'd22, 28);
+        check_packet(4, 2, 8'h33, 6'd23, 64);
+        check_packet(6, 2, 8'h34, 6'd24, 28);
+
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd56, 1, 2'b00);
+        for (index = 0; index < 56; index = index + 1) begin
+            beat_data = packet_beat(8'h35, index);
+            stage_response_beat(index, beat_data,
+                                index == 55 ? tail_mask(46) : ~64'd0,
+                                6'd17, index == 55);
+        end
+        axil_write(16'h014c, token, 0, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+        capture_backpressured(56, 16);
+        check_packet(16, 56, 8'h35, 6'd17, 46);
 
         // Receive occupancy: a beat is marked when it has any nonzero data bit. A
         // marked beat is read; an unmarked beat is zero by construction.
