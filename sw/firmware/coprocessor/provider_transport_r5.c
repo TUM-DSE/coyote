@@ -309,11 +309,45 @@ static bool adma_blocks(const struct cyt_provider_block *blocks, size_t count, b
 #define CYT_PROVIDER_R5_FILL_CHUNK_WORDS 32u
 #endif
 
+/* 1: the core writes each fill at once with STM bursts of eight words (eight registers
+ * holding the value, no source buffer) instead of the DMA write-only mode. */
+#ifndef CYT_PROVIDER_R5_FILL_CPU
+#define CYT_PROVIDER_R5_FILL_CPU 0
+#endif
+
+static void cpu_fill(uint32_t address, size_t words, uint32_t value) {
+#ifndef CYT_PROVIDER_R5_HOST_MODEL
+    if ((address & 4u) != 0u && words != 0u) {
+        cyt_r5_bus_write32(address, value);
+        address += 4u;
+        --words;
+    }
+    for (; words >= 8u; words -= 8u, address += 32u) {
+        __asm__ volatile("mov r4, %0\n\tmov r5, %0\n\tmov r6, %0\n\tmov r7, %0\n\t"
+                         "mov r8, %0\n\tmov r9, %0\n\tmov r10, %0\n\tmov r12, %0\n\t"
+                         "stm %1, {r4-r10, r12}"
+                         :
+                         : "r"(value), "r"(address)
+                         : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "memory");
+    }
+#endif
+    for (; words != 0u; --words, address += 4u) {
+        cyt_r5_bus_write32(address, value);
+    }
+}
+
 /* Each fill goes to its own fill channel. The DMA part starts on an 8-byte window
  * boundary and has an even word count; the core writes the words before and after it. */
 static bool r5_fill_start(void *context, const struct cyt_provider_fill *fills, size_t count) {
     size_t index;
     (void)context;
+    if (CYT_PROVIDER_R5_FILL_CPU) {
+        for (index = 0u; index < count; ++index) {
+            cpu_fill(PROVIDER_BASE + fills[index].offset, fills[index].words, fills[index].value);
+        }
+        adma_fills_ok = true;
+        return true;
+    }
     if (count > ADMA_FILL_CHANNELS) {
         return false;
     }

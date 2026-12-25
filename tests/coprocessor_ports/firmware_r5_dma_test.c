@@ -53,6 +53,9 @@
 #define RESPONSE_BYTES 3566u
 #define TX_WORDS ((UINT32_C(0x4300) - CYT_TX_DATA_BASE) / 4u)
 #define UNWRITTEN UINT32_C(0xdeadbeef)
+/* Stage writes after the fill landed: a core fill is indistinguishable from the send's own
+ * writes, so the count is checked for DMA fills only. */
+#define CHECK_CRITICAL(condition) assert(CYT_PROVIDER_R5_FILL_CPU || (condition))
 
 static struct {
     uint32_t window[WINDOW_BYTES / 4u];
@@ -543,20 +546,20 @@ int main(void) {
     opened = open_provider(true);
     send_on(opened, RESPONSE_BYTES, buffer, 3u, "full");
     send_on(opened, RESPONSE_BYTES, sparse[0], 3u, "pre-staged");
-    assert(provider.critical_writes == nonzero_words(sparse[0], RESPONSE_BYTES));
+    CHECK_CRITICAL(provider.critical_writes == nonzero_words(sparse[0], RESPONSE_BYTES));
     send_on(opened, RESPONSE_BYTES, sparse[1], 3u, "pre-staged");
-    assert(provider.critical_writes == nonzero_words(sparse[1], RESPONSE_BYTES));
+    CHECK_CRITICAL(provider.critical_writes == nonzero_words(sparse[1], RESPONSE_BYTES));
     send_on(opened, RESPONSE_BYTES, buffer, 3u, "pre-staged dense");
-    assert(provider.critical_writes == nonzero_words(buffer, RESPONSE_BYTES));
+    CHECK_CRITICAL(provider.critical_writes == nonzero_words(buffer, RESPONSE_BYTES));
     /* As in service: idle polls, then a request read while the fill runs, then the send. */
     poll_receive(opened);
     poll_receive(opened);
     receive_on(opened);
     send_from(opened, RESPONSE_BYTES, sparse[2], 3u, "after a receive", true);
-    assert(provider.critical_writes == nonzero_words(sparse[2], RESPONSE_BYTES));
+    CHECK_CRITICAL(provider.critical_writes == nonzero_words(sparse[2], RESPONSE_BYTES));
     receive_on(opened);
     send_from(opened, RESPONSE_BYTES, sparse[0], 3u, "after a receive", true);
-    assert(provider.critical_writes == nonzero_words(sparse[0], RESPONSE_BYTES));
+    CHECK_CRITICAL(provider.critical_writes == nonzero_words(sparse[0], RESPONSE_BYTES));
 
     /* A rebind clears the open stage and moves the token: the pre-staged commit is refused
      * and the send stages in full. */
@@ -565,13 +568,13 @@ int main(void) {
     /* Another length or stream id cancels the pre-staged stage. */
     send_on(opened, 70u, sparse[0], 3u, "other length");
     send_on(opened, 70u, sparse[1], 3u, "pre-staged 70 B");
-    assert(provider.critical_writes == nonzero_words(sparse[1], 70u));
+    CHECK_CRITICAL(provider.critical_writes == nonzero_words(sparse[1], 70u));
     send_on(opened, 70u, sparse[2], 4u, "other id");
     send_on(opened, 192u, buffer, 4u, "other length");
     send_on(opened, 192u, sparse[0], 4u, "pre-staged 192 B");
     /* Without a receive in between, the next stage is not pre-staged yet. */
     send_from(opened, 192u, sparse[1], 4u, "no receive between", true);
-    assert(provider.critical_writes == 57u);
+    CHECK_CRITICAL(provider.critical_writes == 57u);
     send_on(opened, 192u, sparse[2], 4u, "pre-staged 192 B");
     /* Acknowledging a quiesce closes the pre-staged stage first (the model checks it). */
     poll_receive(opened);
