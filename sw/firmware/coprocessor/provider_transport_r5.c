@@ -254,9 +254,18 @@ static uint32_t adma_register(unsigned channel, uint32_t offset) {
     return ADMA_BASE + channel * ADMA_CHANNEL_STRIDE + offset;
 }
 
+/* CYT_PROVIDER_R5_WORDS_DMA=1: cyt_provider_receive_words_start reads its range by DMA on
+ * a channel of its own (ADMA_WORDS_CHANNEL), so it can run during a send, whose blocks
+ * take channels 0 to 3. */
+#ifndef CYT_PROVIDER_R5_WORDS_DMA
+#define CYT_PROVIDER_R5_WORDS_DMA 0
+#endif
+#define ADMA_WORDS_CHANNEL ADMA_CHANNELS
+#define ADMA_USED_CHANNELS (ADMA_CHANNELS + (CYT_PROVIDER_R5_WORDS_DMA ? 1u : 0u))
+
 static void adma_initialize(void) {
     unsigned channel;
-    for (channel = 0u; channel < ADMA_CHANNELS; ++channel) {
+    for (channel = 0u; channel < ADMA_USED_CHANNELS; ++channel) {
         cyt_r5_bus_write32(adma_register(channel, ADMA_CTRL2), 0u);
         cyt_r5_bus_write32(adma_register(channel, ADMA_IDS), ADMA_ISR_ALL);
         cyt_r5_bus_write32(adma_register(channel, ADMA_ISR), ADMA_ISR_ALL);
@@ -437,6 +446,38 @@ static bool r5_write_blocks(void *context, const struct cyt_provider_block *bloc
     (void)context;
     return adma_blocks(blocks, count, true);
 }
+
+#if CYT_PROVIDER_R5_WORDS_DMA
+static bool adma_words_started;
+
+static bool r5_start_read_words(void *context, const struct cyt_provider_block *block) {
+    const uint32_t memory = cyt_r5_dma_address(block->data);
+    const uint32_t bytes = (uint32_t)(block->words & ~1u) * 4u;
+    (void)context;
+    adma_words_started = false;
+    if (memory == 0u || bytes == 0u) {
+        return true;
+    }
+    R5_DSB();
+    adma_start(ADMA_WORDS_CHANNEL, PROVIDER_BASE + block->offset, memory, bytes);
+    adma_words_started = true;
+    return true;
+}
+
+static bool r5_finish_read_words(void *context, const struct cyt_provider_block *block) {
+    const size_t first = adma_words_started ? (block->words & ~1u) : 0u;
+    bool ok = true;
+    (void)context;
+    copy_words_in((uint16_t)(block->offset + first * 4u), block->data + first,
+                  block->words - first);
+    if (adma_words_started && !adma_wait(ADMA_WORDS_CHANNEL)) {
+        ok = false;
+    }
+    adma_words_started = false;
+    R5_DSB();
+    return ok;
+}
+#endif
 #endif
 
 void cyt_provider_install_r5_transport(void) {
@@ -456,6 +497,10 @@ void cyt_provider_install_r5_transport(void) {
         .finish_read_blocks = r5_finish_read_blocks,
 #else
         .finish_read_blocks = r5_read_register_blocks,
+#endif
+#if CYT_PROVIDER_R5_WORDS_DMA
+        .start_read_words = r5_start_read_words,
+        .finish_read_words = r5_finish_read_words,
 #endif
 #endif
     };

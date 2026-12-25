@@ -544,6 +544,7 @@ enum cyt_provider_result cyt_provider_receive_head(
     receive->buffer = (void *)0;
     receive->range_count = 0u;
     receive->started = false;
+    receive->words_pending = false;
     receive->head_pending = false;
     receive->expected_size = true;
     if (!read_registers(provider, CYT_REG_RX_STATUS, 5u, values)) {
@@ -564,6 +565,7 @@ enum cyt_provider_result cyt_provider_receive_expect(
     receive->buffer = (void *)0;
     receive->range_count = 0u;
     receive->started = false;
+    receive->words_pending = false;
     receive->head_pending = true;
     receive->expected_size = true;
     receive->token = 0u;
@@ -727,11 +729,62 @@ enum cyt_provider_result cyt_provider_receive_finish(
     return CYT_PROVIDER_OK;
 }
 
+static struct cyt_provider_block receive_words_block(const struct cyt_provider_receive *receive) {
+    return (struct cyt_provider_block){
+        (uint16_t)(CYT_RX_DATA_BASE + receive->words_range.first * 4u),
+        receive->words_range.words,
+        (uint32_t *)(void *)(receive->words_buffer + receive->words_range.first * 4u)};
+}
+
+enum cyt_provider_result cyt_provider_receive_words_start(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    void *buffer,
+    struct cyt_provider_word_range range) {
+    struct cyt_provider_block block;
+    if (provider == (void *)0 || receive == (void *)0 || buffer == (void *)0 ||
+        !provider->opened || receive->words_pending || receive->head_pending ||
+        ((uintptr_t)buffer & 3u) != 0u || !receive_range_valid(receive, range) ||
+        (range.first & 1u) != 0u) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    receive->words_buffer = buffer;
+    receive->words_range = range;
+    block = receive_words_block(receive);
+    if (provider->transport.start_read_words != (void *)0 &&
+        provider->transport.finish_read_words != (void *)0 &&
+        !provider->transport.start_read_words(provider->transport.context, &block)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    receive->words_pending = true;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_words_finish(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive) {
+    struct cyt_provider_block block;
+    bool copied;
+    if (provider == (void *)0 || receive == (void *)0 || !provider->opened ||
+        !receive->words_pending) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    block = receive_words_block(receive);
+    receive->words_pending = false;
+    if (provider->transport.start_read_words != (void *)0 &&
+        provider->transport.finish_read_words != (void *)0) {
+        copied = provider->transport.finish_read_words(provider->transport.context, &block);
+    } else {
+        copied = read_registers(provider, block.offset, block.words, block.data);
+    }
+    return copied ? CYT_PROVIDER_OK : CYT_PROVIDER_BUS_ERROR;
+}
+
 enum cyt_provider_result cyt_provider_receive_pop(
     cyt_provider *provider,
     const struct cyt_provider_receive *receive) {
     if (provider == (void *)0 || receive == (const void *)0 || !provider->opened ||
-        receive->started || receive->head_pending) {
+        receive->started || receive->head_pending || receive->words_pending) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
     }
     return write32(provider, CYT_REG_RX_POP, receive->token) ? CYT_PROVIDER_OK
@@ -803,12 +856,14 @@ static enum cyt_provider_result stage_blocks(
                : CYT_PROVIDER_BUS_ERROR;
 }
 
-enum cyt_provider_result cyt_provider_send(
+/* Stages the packet and returns the transmit token; the commit is separate. */
+enum cyt_provider_result cyt_provider_send_stage(
     cyt_provider *provider,
     const void *buffer,
     size_t length,
     const struct cyt_provider_packet_metadata *metadata,
-    struct cyt_provider_wait *wait) {
+    struct cyt_provider_wait *wait,
+    uint32_t *token_out) {
     const uint8_t *input = buffer;
     const size_t beats = (length + 63u) / 64u;
     uint32_t tx_status;
@@ -816,8 +871,8 @@ enum cyt_provider_result cyt_provider_send(
     size_t beat;
     enum cyt_provider_result result;
 
-    if (buffer == (const void *)0 || metadata == (const void *)0 || length == 0u ||
-        length > CYT_PROVIDER_MAX_PACKET_BYTES || metadata->beat_count != beats) {
+    if (buffer == (const void *)0 || metadata == (const void *)0 || token_out == (void *)0 ||
+        length == 0u || length > CYT_PROVIDER_MAX_PACKET_BYTES || metadata->beat_count != beats) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
     }
     result = require_session(provider);
@@ -851,8 +906,8 @@ enum cyt_provider_result cyt_provider_send(
         if (result != CYT_PROVIDER_OK) {
             return result;
         }
-        return write32(provider, CYT_REG_TX_COMMIT, token) ? read_last_result(provider)
-                                                           : CYT_PROVIDER_BUS_ERROR;
+        *token_out = token;
+        return CYT_PROVIDER_OK;
     }
     for (beat = 0u; beat < beats; ++beat) {
         uint64_t keep;
@@ -875,10 +930,38 @@ enum cyt_provider_result cyt_provider_send(
             return CYT_PROVIDER_BUS_ERROR;
         }
     }
+    *token_out = token;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_send_commit(cyt_provider *provider, uint32_t token) {
+    if (provider == (void *)0 || !provider->opened) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
     if (!write32(provider, CYT_REG_TX_COMMIT, token)) {
         return CYT_PROVIDER_BUS_ERROR;
     }
     return read_last_result(provider);
+}
+
+enum cyt_provider_result cyt_provider_send_cancel(cyt_provider *provider, uint32_t token) {
+    if (provider == (void *)0 || !provider->opened) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    return write32(provider, CYT_REG_TX_CANCEL, token) ? CYT_PROVIDER_OK
+                                                       : CYT_PROVIDER_BUS_ERROR;
+}
+
+enum cyt_provider_result cyt_provider_send(
+    cyt_provider *provider,
+    const void *buffer,
+    size_t length,
+    const struct cyt_provider_packet_metadata *metadata,
+    struct cyt_provider_wait *wait) {
+    uint32_t token;
+    const enum cyt_provider_result result =
+        cyt_provider_send_stage(provider, buffer, length, metadata, wait, &token);
+    return result == CYT_PROVIDER_OK ? cyt_provider_send_commit(provider, token) : result;
 }
 
 static enum cyt_provider_result wait_mmio(

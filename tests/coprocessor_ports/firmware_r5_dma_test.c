@@ -66,7 +66,7 @@ static struct {
 
 static uint8_t *memory_slot[MEMORY_SLOTS];
 static unsigned next_memory_slot;
-static uint32_t adma[ADMA_CHANNELS][ADMA_REGISTER_BYTES / 4u];
+static uint32_t adma[ADMA_USED_CHANNELS][ADMA_REGISTER_BYTES / 4u];
 
 /* Registers the provider RTL answers with OKAY (read_register in
  * r5_packet_queue_provider.sv); any other read is a decode error, which would abort the
@@ -207,14 +207,14 @@ static bool dma_copy(uint32_t source, uint32_t target, uint32_t bytes) {
 static uint32_t *adma_slot(uint32_t address, unsigned *channel) {
     const uint32_t relative = address - ADMA_BASE;
     *channel = relative / ADMA_CHANNEL_STRIDE;
-    assert(*channel < ADMA_CHANNELS);
+    assert(*channel < ADMA_USED_CHANNELS);
     assert(relative % ADMA_CHANNEL_STRIDE < ADMA_REGISTER_BYTES);
     return &adma[*channel][(relative % ADMA_CHANNEL_STRIDE) / 4u];
 }
 
 /* A started channel copies when its status is first read, so data is only valid after
  * the wait. */
-static bool adma_pending[ADMA_CHANNELS];
+static bool adma_pending[ADMA_USED_CHANNELS];
 
 uint32_t cyt_r5_bus_read32(uint32_t address) {
     unsigned channel;
@@ -641,6 +641,83 @@ static void check_expected_receive(bool blocks) {
            CYT_PROVIDER_INVALID_ARGUMENT);
 }
 
+/* A word range read started before a send is staged and finished before its commit: the
+ * staged packet is not committed until cyt_provider_send_commit, the range arrives intact,
+ * the pop waits for the range, and a cancelled stage is not committed. */
+static void check_receive_words_during_send(bool blocks) {
+    static _Alignas(8) uint8_t buffer[1024];
+    static _Alignas(8) uint8_t response[RESPONSE_BYTES + 2u];
+    const struct cyt_provider_word_range padding = words(24u, 178u);
+    struct cyt_provider_packet_metadata metadata;
+    struct cyt_provider_packet_metadata response_metadata;
+    struct cyt_provider_status_block status;
+    struct cyt_provider_receive receive;
+    struct cyt_provider_wait wait = {.polls_left = 1u};
+    cyt_provider *opened = open_provider(blocks);
+    uint32_t token = 0u;
+    size_t index;
+
+    for (index = 0u; index < sizeof(response); ++index) {
+        response[index] = pattern(index, 3u);
+    }
+    memset(&response_metadata, 0, sizeof(response_metadata));
+    response_metadata.beat_count = (RESPONSE_BYTES + 63u) / 64u;
+    memset(response_metadata.beat_id, 3, sizeof(response_metadata.beat_id));
+    load_request(REQUEST_BYTES);
+    memset(buffer, 0xa5, sizeof(buffer));
+    assert(cyt_provider_receive_expect(opened, &receive, REQUEST_BYTES) == CYT_PROVIDER_OK);
+    /* The head is still to be read: a word range read must come after the finish. */
+    assert(cyt_provider_receive_words_start(opened, &receive, buffer, padding) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(0u, 24u)) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_start(opened, &receive, buffer, NULL, 0u) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) == CYT_PROVIDER_OK);
+    assert(receive.expected_size && metadata.beat_count == 13u);
+    assert(cyt_provider_receive_words_start(opened, &receive, buffer, words(25u, 2u)) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    assert(cyt_provider_receive_words_start(opened, &receive, buffer, words(200u, 4u)) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    provider.dma_words = 0u;
+    assert(cyt_provider_receive_words_start(opened, &receive, buffer, padding) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words_start(opened, &receive, buffer, padding) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    memset(&provider.window[CYT_TX_DATA_BASE / 4u], 0xee, 0x1000u);
+    provider.window[CYT_REG_TX_COMMIT / 4u] = 0u;
+    assert(cyt_provider_send_stage(opened, response, RESPONSE_BYTES, &response_metadata, &wait,
+                                   &token) == CYT_PROVIDER_OK);
+    assert(token == 1u && provider.window[CYT_REG_TX_COMMIT / 4u] == 0u);
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_INVALID_ARGUMENT);
+    assert(cyt_provider_receive_words_finish(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words_finish(opened, &receive) == CYT_PROVIDER_INVALID_ARGUMENT);
+    for (index = 0u; index < REQUEST_BYTES; ++index) {
+        assert(buffer[index] == pattern(index, 1u));
+    }
+    assert(buffer[REQUEST_BYTES] == 0xa5);
+    for (index = 0u; index < REQUEST_BYTES / 4u; ++index) {
+        assert(provider.rx_data_reads[index] == 1u);
+    }
+    assert(provider.dma_words ==
+           (blocks && CYT_PROVIDER_R5_WORDS_DMA ? 178u : 0u) + (blocks ? 1064u : 0u));
+    /* A cancelled stage is not committed; the next stage is. */
+    assert(cyt_provider_send_cancel(opened, token) == CYT_PROVIDER_OK);
+    assert(provider.window[CYT_REG_TX_CANCEL / 4u] == token &&
+           provider.window[CYT_REG_TX_COMMIT / 4u] == 0u);
+    assert(cyt_provider_send_stage(opened, response, RESPONSE_BYTES, &response_metadata, &wait,
+                                   &token) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_send_commit(opened, token) == CYT_PROVIDER_OK);
+    assert(provider.window[CYT_REG_TX_COMMIT / 4u] == token);
+    for (index = 0u; index < RESPONSE_BYTES; ++index) {
+        assert(((const uint8_t *)&provider.window[CYT_TX_DATA_BASE / 4u])[index] ==
+               response[index]);
+    }
+    printf("word range read during a staged send (%s)\n", blocks ? "DMA" : "words");
+}
+
 static void check_partial_receive_dma_failure(void) {
     static _Alignas(8) uint8_t buffer[4096];
     const struct cyt_provider_word_range rest = words(24u, 178u);
@@ -701,6 +778,8 @@ int main(void) {
     }
     check_expected_receive(true);
     check_expected_receive(false);
+    check_receive_words_during_send(true);
+    check_receive_words_during_send(false);
     puts("firmware_r5_dma_test: PASS");
     return 0;
 }

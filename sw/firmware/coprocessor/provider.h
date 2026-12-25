@@ -125,6 +125,10 @@ struct cyt_provider_receive {
     struct cyt_provider_word_range ranges[CYT_PROVIDER_RECEIVE_RANGES];
     bool started;
     bool head_pending;
+    /* A word range read of cyt_provider_receive_words_start. */
+    bool words_pending;
+    uint8_t *words_buffer;
+    struct cyt_provider_word_range words_range;
     _Alignas(8) uint32_t head[4];
     uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
 };
@@ -177,6 +181,22 @@ enum cyt_provider_result cyt_provider_receive_finish(
     struct cyt_provider_receive *receive,
     struct cyt_provider_packet_metadata *metadata);
 
+/* An asynchronous read of one word range of the head packet, apart from the blocks of
+ * cyt_provider_receive_start and from a send (which it may overlap): after
+ * cyt_provider_receive_words_start the range's words in `buffer` (at byte 4 * first) are
+ * undefined until cyt_provider_receive_words_finish returns OK. The range begins at an even
+ * word. One such read at a time; the packet cannot be popped while it is pending. A
+ * transport without asynchronous word reads reads the range at finish. */
+enum cyt_provider_result cyt_provider_receive_words_start(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    void *buffer,
+    struct cyt_provider_word_range range);
+
+enum cyt_provider_result cyt_provider_receive_words_finish(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive);
+
 enum cyt_provider_result cyt_provider_receive_pop(
     cyt_provider *provider,
     const struct cyt_provider_receive *receive);
@@ -191,6 +211,22 @@ enum cyt_provider_result cyt_provider_send(
     size_t length,
     const struct cyt_provider_packet_metadata *metadata,
     struct cyt_provider_wait *wait);
+
+/* cyt_provider_send in two parts: cyt_provider_send_stage writes the packet into the
+ * transmit stage and returns its token, cyt_provider_send_commit publishes it, and
+ * cyt_provider_send_cancel discards it (for example to stage another packet instead).
+ * Nothing is visible to the consumer before the commit. */
+enum cyt_provider_result cyt_provider_send_stage(
+    cyt_provider *provider,
+    const void *buffer,
+    size_t length,
+    const struct cyt_provider_packet_metadata *metadata,
+    struct cyt_provider_wait *wait,
+    uint32_t *token);
+
+enum cyt_provider_result cyt_provider_send_commit(cyt_provider *provider, uint32_t token);
+
+enum cyt_provider_result cyt_provider_send_cancel(cyt_provider *provider, uint32_t token);
 
 enum cyt_provider_result cyt_provider_app_read64(
     cyt_provider *provider,

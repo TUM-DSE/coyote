@@ -31,6 +31,11 @@ struct cyt_provider_transport {
                               size_t count);
     bool (*finish_read_blocks)(void *context, const struct cyt_provider_block *blocks,
                                size_t count);
+    /* Optional asynchronous read of one block of an even number of words or more, apart
+     * from the blocks above and from write_blocks (cyt_provider_receive_words_start):
+     * finish_read_words, called with the same block, completes it. */
+    bool (*start_read_words)(void *context, const struct cyt_provider_block *block);
+    bool (*finish_read_words)(void *context, const struct cyt_provider_block *block);
 };
 
 void cyt_provider_install_transport(const struct cyt_provider_transport *transport);
