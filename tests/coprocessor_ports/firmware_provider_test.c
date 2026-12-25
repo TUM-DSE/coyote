@@ -755,6 +755,13 @@ static void test_mover_send_completion(void) {
     mock.mover_tx_result = 0u;
     wait.polls_left = 3u;
     assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+
+    /* Beats with different identities take the register path. */
+    metadata.beat_id[1] = 4u;
+    mock.transmit_writes = 0u;
+    wait.polls_left = 3u;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+    assert(mock.transmit_writes != 0u && mock.wire.id[1] == 4u);
 }
 
 /* Oversize requests, unreachable buffers and rebinding. */
@@ -789,6 +796,17 @@ static void test_mover_receive_edges(void) {
     assert(mock.mover_arms == arms + 1u);
     mock.mover_armed = false;
     assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
+
+    /* A last flag on another beat than the final one is a protocol error. */
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    load_request(&mock);
+    mock.rx_last[12] = false;
+    mock.rx_last[8] = true;
+    mock.rx_present = true;
+    mover_push(&mock);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_PROTOCOL_ERROR);
 
     unmapped_buffer = unmapped;
     load_request(&mock);
