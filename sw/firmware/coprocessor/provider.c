@@ -513,19 +513,10 @@ enum cyt_provider_result cyt_provider_read_status_block(
     return CYT_PROVIDER_OK;
 }
 
-enum cyt_provider_result cyt_provider_receive_head(
-    cyt_provider *provider,
-    struct cyt_provider_receive *receive) {
-    uint32_t values[5];
-    if (provider == (void *)0 || receive == (void *)0 || !provider->opened) {
-        return CYT_PROVIDER_INVALID_ARGUMENT;
-    }
-    receive->buffer = (void *)0;
-    receive->range_count = 0u;
-    receive->started = false;
-    if (!read_registers(provider, CYT_REG_RX_STATUS, 5u, values)) {
-        return CYT_PROVIDER_BUS_ERROR;
-    }
+/* Checks the head registers RX_STATUS, RX_TOKEN, RX_GENERATION, RX_BEATS, RX_BYTES. */
+static enum cyt_provider_result accept_head(const cyt_provider *provider,
+                                            struct cyt_provider_receive *receive,
+                                            const uint32_t values[5]) {
     if ((values[0] & CYT_RX_EMPTY) != 0u) {
         return CYT_PROVIDER_WOULD_BLOCK;
     }
@@ -540,6 +531,45 @@ enum cyt_provider_result cyt_provider_receive_head(
         receive->bytes > receive->beats * 64u) {
         return CYT_PROVIDER_PROTOCOL_ERROR;
     }
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_head(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive) {
+    uint32_t values[5];
+    if (provider == (void *)0 || receive == (void *)0 || !provider->opened) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    receive->buffer = (void *)0;
+    receive->range_count = 0u;
+    receive->started = false;
+    receive->head_pending = false;
+    receive->expected_size = true;
+    if (!read_registers(provider, CYT_REG_RX_STATUS, 5u, values)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    return accept_head(provider, receive, values);
+}
+
+enum cyt_provider_result cyt_provider_receive_expect(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    uint32_t bytes) {
+    if (provider == (void *)0 || receive == (void *)0 || !provider->opened || bytes == 0u ||
+        bytes > CYT_PROVIDER_MAX_PACKET_BYTES ||
+        (bytes + 63u) / 64u > provider->maximum_packet_beats) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    receive->buffer = (void *)0;
+    receive->range_count = 0u;
+    receive->started = false;
+    receive->head_pending = true;
+    receive->expected_size = true;
+    receive->token = 0u;
+    receive->generation = 0u;
+    receive->beats = (bytes + 63u) / 64u;
+    receive->bytes = bytes;
     return CYT_PROVIDER_OK;
 }
 
@@ -575,10 +605,16 @@ static size_t receive_blocks_of(const struct cyt_provider_receive *receive,
             (uint16_t)(CYT_RX_DATA_BASE + range.first * 4u), range.words,
             (uint32_t *)(void *)(receive->buffer + range.first * 4u)};
     }
-    blocks[index] = (struct cyt_provider_block){
+    blocks[index++] = (struct cyt_provider_block){
         CYT_RX_ATTR_BASE, (uint16_t)receive->beats,
         (uint32_t *)(uintptr_t)receive->attributes};
-    return index + 1u;
+    if (receive->head_pending) {
+        /* RX_STATUS to RX_BEATS: whole 64-bit beats of readable registers. RX_BYTES shares
+         * its beat with RX_POP, which is not readable, so finish reads it singly. */
+        blocks[index++] = (struct cyt_provider_block){
+            CYT_REG_RX_STATUS, 4u, (uint32_t *)(uintptr_t)receive->head};
+    }
+    return index;
 }
 
 static bool asynchronous_reads(const cyt_provider *provider) {
@@ -592,11 +628,12 @@ enum cyt_provider_result cyt_provider_receive_start(
     void *buffer,
     const struct cyt_provider_word_range *ranges,
     size_t count) {
-    struct cyt_provider_block blocks[CYT_PROVIDER_RECEIVE_RANGES + 1u];
+    struct cyt_provider_block blocks[CYT_PROVIDER_RECEIVE_RANGES + 2u];
     size_t index;
     if (provider == (void *)0 || receive == (void *)0 || buffer == (void *)0 ||
         (ranges == (const void *)0 && count != 0u) || !provider->opened ||
-        receive->started || count > CYT_PROVIDER_RECEIVE_RANGES ||
+        receive->started ||
+        count > CYT_PROVIDER_RECEIVE_RANGES - (receive->head_pending ? 1u : 0u) ||
         ((uintptr_t)buffer & 3u) != 0u) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
     }
@@ -621,11 +658,13 @@ enum cyt_provider_result cyt_provider_receive_finish(
     cyt_provider *provider,
     struct cyt_provider_receive *receive,
     struct cyt_provider_packet_metadata *metadata) {
-    struct cyt_provider_block blocks[CYT_PROVIDER_RECEIVE_RANGES + 1u];
+    struct cyt_provider_block blocks[CYT_PROVIDER_RECEIVE_RANGES + 2u];
     size_t count;
     size_t block;
     uint32_t beat;
     bool copied = true;
+    const uint32_t expected_beats = receive != (void *)0 ? receive->beats : 0u;
+    const uint32_t expected_bytes = receive != (void *)0 ? receive->bytes : 0u;
     if (provider == (void *)0 || receive == (void *)0 || metadata == (void *)0 ||
         !provider->opened || !receive->started) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
@@ -649,6 +688,26 @@ enum cyt_provider_result cyt_provider_receive_finish(
     if (!copied) {
         return CYT_PROVIDER_BUS_ERROR;
     }
+    if (receive->head_pending) {
+        uint32_t values[5];
+        enum cyt_provider_result result;
+        for (block = 0u; block < 4u; ++block) {
+            values[block] = receive->head[block];
+        }
+        if (!read32(provider, CYT_REG_RX_BYTES, &values[4])) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        receive->head_pending = false;
+        result = accept_head(provider, receive, values);
+        if (result != CYT_PROVIDER_OK) {
+            return result;
+        }
+        receive->expected_size =
+            receive->beats == expected_beats && receive->bytes == expected_bytes;
+        if (!receive->expected_size) {
+            return CYT_PROVIDER_OK;
+        }
+    }
     metadata->beat_count = receive->beats;
     for (beat = 0u; beat < receive->beats; ++beat) {
         metadata->beat_id[beat] = (uint8_t)(receive->attributes[beat] & UINT32_C(0x3f));
@@ -663,7 +722,7 @@ enum cyt_provider_result cyt_provider_receive_pop(
     cyt_provider *provider,
     const struct cyt_provider_receive *receive) {
     if (provider == (void *)0 || receive == (const void *)0 || !provider->opened ||
-        receive->started) {
+        receive->started || receive->head_pending) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
     }
     return write32(provider, CYT_REG_RX_POP, receive->token) ? CYT_PROVIDER_OK

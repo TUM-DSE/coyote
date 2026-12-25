@@ -85,13 +85,17 @@ static bool readable(uint32_t offset) {
 
 static uint32_t window_read(uint32_t offset) {
     assert((offset & 3u) == 0u && readable(offset));
+    if (offset >= CYT_RX_DATA_BASE && offset < CYT_RX_ATTR_BASE + 0x100u) {
+        /* Data must be read before the pop releases it; an empty queue reads as zero. */
+        assert(!provider.rx_popped);
+        if (!provider.rx_present) {
+            return 0u;
+        }
+    }
     if (offset >= CYT_RX_DATA_BASE && offset < CYT_RX_DATA_BASE + 0x1000u) {
-        /* Data must be read before the pop releases it. */
-        assert(provider.rx_present && !provider.rx_popped);
         ++provider.rx_data_reads[(offset - CYT_RX_DATA_BASE) / 4u];
     }
     if (offset >= CYT_RX_ATTR_BASE && offset < CYT_RX_ATTR_BASE + 0x100u) {
-        assert(provider.rx_present && !provider.rx_popped);
         ++provider.rx_attr_reads[(offset - CYT_RX_ATTR_BASE) / 4u];
     }
     switch (offset) {
@@ -553,6 +557,88 @@ static void check_receive_order_and_pop_results(bool blocks) {
     assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_PROTOCOL_ERROR);
 }
 
+/* A receive that expects an 808 B request reads no register before its words: the head
+ * registers come with the asynchronous reads and are checked at finish. */
+static void check_expected_receive(bool blocks) {
+    static _Alignas(8) uint8_t buffer[4096];
+    const struct cyt_provider_word_range header = words(0u, 22u);
+    struct cyt_provider_status_block status;
+    struct cyt_provider_receive receive;
+    struct cyt_provider_packet_metadata metadata;
+    cyt_provider *opened = open_provider(blocks);
+    size_t index;
+    uint32_t singles;
+
+    load_request(REQUEST_BYTES);
+    memset(buffer, 0xa5, sizeof(buffer));
+    memset(&metadata, 0, sizeof(metadata));
+    singles = provider.single_accesses;
+    assert(cyt_provider_receive_expect(opened, &receive, REQUEST_BYTES) == CYT_PROVIDER_OK);
+    assert(provider.single_accesses == singles);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(12u, 2u)) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(22u, 2u)) ==
+           CYT_PROVIDER_OK);
+    {
+        const struct cyt_provider_word_range three[3] = {words(0u, 2u), words(4u, 2u),
+                                                         words(8u, 2u)};
+        assert(cyt_provider_receive_start(opened, &receive, buffer, three, 3u) ==
+               CYT_PROVIDER_INVALID_ARGUMENT);
+    }
+    assert(cyt_provider_receive_start(opened, &receive, buffer, &header, 1u) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_INVALID_ARGUMENT);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) == CYT_PROVIDER_OK);
+    assert(receive.expected_size && receive.token == 9u && receive.bytes == REQUEST_BYTES &&
+           receive.beats == 13u && metadata.beat_count == 13u && metadata.beat_id[0] == 5u);
+    for (index = 0u; index < 96u; ++index) {
+        assert(buffer[index] == pattern(index, 1u));
+    }
+    assert(buffer[96] == 0xa5);
+    for (index = 24u; index < 0x400u; ++index) {
+        assert(provider.rx_data_reads[index] == 0u);
+    }
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_OK);
+    assert(provider.rx_popped);
+
+    /* Another size: finish says so and leaves the metadata; the whole receive follows. */
+    load_request(102u);
+    memset(&metadata, 0x77, sizeof(metadata));
+    assert(cyt_provider_receive_expect(opened, &receive, REQUEST_BYTES) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(12u, 2u)) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_start(opened, &receive, buffer, &header, 1u) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) == CYT_PROVIDER_OK);
+    assert(!receive.expected_size && receive.bytes == 102u && receive.beats == 2u &&
+           receive.token == 9u && metadata.beat_id[0] == 0x77);
+    assert(!provider.rx_popped);
+    {
+        struct cyt_provider_wait wait = {.polls_left = 1u};
+        size_t length = 0u;
+        assert(cyt_provider_receive(opened, buffer, sizeof(buffer), &length, &metadata, &wait) ==
+               CYT_PROVIDER_OK);
+        assert(length == 102u && metadata.beat_count == 2u && provider.rx_popped);
+        for (index = 0u; index < 102u; ++index) {
+            assert(buffer[index] == pattern(index, 1u));
+        }
+    }
+
+    /* A head from another binding, and an empty queue. */
+    load_request(REQUEST_BYTES);
+    provider.window[CYT_REG_RX_GENERATION / 4u] = 6u;
+    assert(cyt_provider_receive_expect(opened, &receive, REQUEST_BYTES) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_start(opened, &receive, buffer, NULL, 0u) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) ==
+           CYT_PROVIDER_PROTOCOL_ERROR);
+    provider.rx_present = false;
+    assert(cyt_provider_receive_expect(opened, &receive, REQUEST_BYTES) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_start(opened, &receive, buffer, NULL, 0u) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) == CYT_PROVIDER_WOULD_BLOCK);
+    assert(cyt_provider_receive_expect(opened, &receive, 64u * 65u) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+}
+
 static void check_partial_receive_dma_failure(void) {
     static _Alignas(8) uint8_t buffer[4096];
     const struct cyt_provider_word_range rest = words(24u, 178u);
@@ -609,6 +695,8 @@ int main(void) {
     check_receive_order_and_pop_results(true);
     check_receive_order_and_pop_results(false);
     check_partial_receive_dma_failure();
+    check_expected_receive(true);
+    check_expected_receive(false);
     puts("firmware_r5_dma_test: PASS");
     return 0;
 }

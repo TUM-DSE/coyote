@@ -111,18 +111,22 @@ struct cyt_provider_word_range {
 
 #define CYT_PROVIDER_RECEIVE_RANGES 3u
 
-/* The head packet of the receive queue, read part by part. The fields after `bytes` are
- * private to the provider. */
+/* The head packet of the receive queue, read part by part. `expected_size` is false when
+ * a receive started with cyt_provider_receive_expect found a packet of another size. The
+ * fields after it are private to the provider. */
 struct cyt_provider_receive {
     uint32_t token;
     uint32_t generation;
     uint32_t beats;
     uint32_t bytes;
+    bool expected_size;
     uint8_t *buffer;
     size_t range_count;
     struct cyt_provider_word_range ranges[CYT_PROVIDER_RECEIVE_RANGES];
     bool started;
-    _Alignas(8) uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
+    bool head_pending;
+    _Alignas(8) uint32_t head[4];
+    uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
 };
 
 /* Partial receive. The packet's data words may be read in any order, any number of times,
@@ -137,10 +141,23 @@ struct cyt_provider_receive {
  * words are undefined until cyt_provider_receive_finish returns OK, which also fills
  * `metadata`. Ranges given to start begin at an even word.
  * cyt_provider_receive_pop pops the packet with a posted write. Its result is in the next
- * status block: cyt_provider_receive_popped. */
+ * status block: cyt_provider_receive_popped.
+ *
+ * cyt_provider_receive_expect replaces cyt_provider_receive_head when the caller expects a
+ * packet of `bytes` bytes: no register is read, ranges are checked against that size, and
+ * start reads the head registers with the other words. Finish then checks the head as
+ * cyt_provider_receive_head does and sets token, generation, beats and bytes; if the packet
+ * has another size, it returns OK with `expected_size` false and leaves `metadata` alone,
+ * and the words read so far are not the packet's. With one data range or two (start
+ * then also reads the head registers). */
 enum cyt_provider_result cyt_provider_receive_head(
     cyt_provider *provider,
     struct cyt_provider_receive *receive);
+
+enum cyt_provider_result cyt_provider_receive_expect(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    uint32_t bytes);
 
 enum cyt_provider_result cyt_provider_receive_words(
     cyt_provider *provider,
