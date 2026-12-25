@@ -111,6 +111,13 @@ enum cyt_provider_result cyt_provider_send(
     const struct cyt_provider_packet_metadata *metadata,
     struct cyt_provider_wait *wait);
 
+/* Waits until the mover has read the buffer of the previous send and returns that
+ * pull's result; returns OK at once if no pull is outstanding. Only then may that
+ * buffer change. */
+enum cyt_provider_result cyt_provider_send_complete(
+    cyt_provider *provider,
+    struct cyt_provider_wait *wait);
+
 enum cyt_provider_result cyt_provider_app_read64(
     cyt_provider *provider,
     uint16_t application_offset,
