@@ -50,9 +50,16 @@
 static struct {
     uint32_t window[WINDOW_BYTES / 4u];
     uint32_t last_command;
+    uint32_t last_token;
     uint32_t endpoint_generation;
     uint32_t single_accesses;
     uint32_t dma_words;
+    /* Reads of each RX data and attribute word of the head packet. */
+    uint8_t rx_data_reads[0x1000u / 4u];
+    uint8_t rx_attr_reads[0x100u / 4u];
+    bool rx_present;
+    bool rx_popped;
+    bool pop_stale;
     bool fail_dma;
     bool memory_unreachable;
 } provider;
@@ -61,7 +68,32 @@ static uint8_t *memory_slot[MEMORY_SLOTS];
 static unsigned next_memory_slot;
 static uint32_t adma[ADMA_CHANNELS][ADMA_REGISTER_BYTES / 4u];
 
+/* Registers the provider RTL answers with OKAY (read_register in
+ * r5_packet_queue_provider.sv); any other read is a decode error, which would abort the
+ * core. */
+static bool readable(uint32_t offset) {
+    if (offset >= CYT_RX_DATA_BASE) {
+        return (offset >= CYT_RX_DATA_BASE && offset < CYT_RX_DATA_BASE + 0x1000u) ||
+               (offset >= 0x2000u && offset < 0x2200u) ||
+               (offset >= CYT_RX_ATTR_BASE && offset < CYT_RX_ATTR_BASE + 0x100u);
+    }
+    return offset <= 0x2cu || offset == 0x34u || (offset >= 0x3cu && offset <= 0x64u) ||
+           offset == 0x6cu || (offset >= 0x100u && offset <= 0x110u) || offset == 0x118u ||
+           offset == 0x11cu || (offset >= 0x140u && offset <= 0x148u) || offset == 0x154u ||
+           (offset >= 0x180u && offset <= 0x1a8u && offset != 0x198u);
+}
+
 static uint32_t window_read(uint32_t offset) {
+    assert((offset & 3u) == 0u && readable(offset));
+    if (offset >= CYT_RX_DATA_BASE && offset < CYT_RX_DATA_BASE + 0x1000u) {
+        /* Data must be read before the pop releases it. */
+        assert(provider.rx_present && !provider.rx_popped);
+        ++provider.rx_data_reads[(offset - CYT_RX_DATA_BASE) / 4u];
+    }
+    if (offset >= CYT_RX_ATTR_BASE && offset < CYT_RX_ATTR_BASE + 0x100u) {
+        assert(provider.rx_present && !provider.rx_popped);
+        ++provider.rx_attr_reads[(offset - CYT_RX_ATTR_BASE) / 4u];
+    }
     switch (offset) {
     case CYT_REG_MAGIC:
         return CYT_PROVIDER_MAGIC;
@@ -73,14 +105,20 @@ static uint32_t window_read(uint32_t offset) {
         return (UINT32_C(16) << 24u) | (UINT32_C(4) << 16u) | (UINT32_C(4) << 8u) | 64u;
     case CYT_REG_STATUS:
         return CYT_STATUS_AVAILABLE | CYT_STATUS_HEALTHY | CYT_STATUS_SELECTED |
-               CYT_STATUS_GENERATION_ACK;
+               CYT_STATUS_GENERATION_ACK |
+               (provider.rx_present && !provider.rx_popped ? 0u : CYT_STATUS_RX_EMPTY);
+    case CYT_REG_RX_STATUS:
+        return provider.rx_present && !provider.rx_popped ? 0u : CYT_RX_EMPTY;
     case CYT_REG_ACTIVE_GENERATION:
-    case CYT_REG_RX_GENERATION:
         return 7u;
+    case CYT_REG_RX_GENERATION:
+        return provider.rx_present && !provider.rx_popped ? provider.window[offset / 4u] : 0u;
     case CYT_REG_ENDPOINT_GENERATION:
         return provider.endpoint_generation;
     case CYT_REG_LAST_COMMAND:
         return provider.last_command;
+    case CYT_REG_LAST_TOKEN:
+        return provider.last_token;
     case CYT_REG_TX_TOKEN:
         return 1u;
     default:
@@ -96,8 +134,24 @@ static void window_write(uint32_t offset, uint32_t value) {
         ++provider.endpoint_generation;
     }
     if (offset == CYT_REG_IDENTITY_COMMIT || offset == CYT_REG_TX_COMMIT ||
-        offset == CYT_REG_RX_POP || offset == CYT_REG_COMMAND_GENERATION) {
+        offset == CYT_REG_COMMAND_GENERATION) {
         provider.last_command = CYT_COMMAND_OK;
+        provider.last_token = value;
+    }
+    if (offset == CYT_REG_RX_POP) {
+        /* The pop checks the binding and the head token only (REG_RX_POP in the RTL). */
+        uint32_t result = CYT_COMMAND_OK;
+        if (provider.pop_stale) {
+            result = CYT_COMMAND_STALE;
+        } else if (!provider.rx_present || provider.rx_popped) {
+            result = CYT_COMMAND_EMPTY;
+        } else if (value != provider.window[CYT_REG_RX_TOKEN / 4u]) {
+            result = CYT_COMMAND_BAD_TOKEN;
+        } else {
+            provider.rx_popped = true;
+        }
+        provider.last_command = (CYT_OPCODE_RX_POP << 8u) | result;
+        provider.last_token = value;
     }
 }
 
@@ -154,13 +208,27 @@ static uint32_t *adma_slot(uint32_t address, unsigned *channel) {
     return &adma[*channel][(relative % ADMA_CHANNEL_STRIDE) / 4u];
 }
 
+/* A started channel copies when its status is first read, so data is only valid after
+ * the wait. */
+static bool adma_pending[ADMA_CHANNELS];
+
 uint32_t cyt_r5_bus_read32(uint32_t address) {
     unsigned channel;
+    uint32_t *slot;
     if (in_window(address)) {
         ++provider.single_accesses;
         return window_read(address - PROVIDER_BASE);
     }
-    return *adma_slot(address, &channel);
+    slot = adma_slot(address, &channel);
+    if (address == adma_register(channel, ADMA_ISR) && adma_pending[channel]) {
+        uint32_t *regs = adma[channel];
+        adma_pending[channel] = false;
+        *slot |= dma_copy(regs[ADMA_SRC_WORD0 / 4u], regs[ADMA_DST_WORD0 / 4u],
+                          regs[ADMA_SRC_WORD2 / 4u])
+                     ? ADMA_ISR_DONE
+                     : UINT32_C(0x200);
+    }
+    return *slot;
 }
 
 void cyt_r5_bus_write32(uint32_t address, uint32_t value) {
@@ -182,10 +250,8 @@ void cyt_r5_bus_write32(uint32_t address, uint32_t value) {
         assert(regs[ADMA_CTRL0 / 4u] == 0u);
         assert(regs[ADMA_DATA_ATTR / 4u] == ADMA_DATA_ATTR_VALUE);
         assert(regs[ADMA_SRC_WORD2 / 4u] == regs[ADMA_DST_WORD2 / 4u]);
-        regs[ADMA_ISR / 4u] |= dma_copy(regs[ADMA_SRC_WORD0 / 4u], regs[ADMA_DST_WORD0 / 4u],
-                                        regs[ADMA_SRC_WORD2 / 4u])
-                                   ? ADMA_ISR_DONE
-                                   : UINT32_C(0x200);
+        assert(!adma_pending[channel]);
+        adma_pending[channel] = true;
         *slot = 0u;
     }
 }
@@ -215,6 +281,7 @@ static cyt_provider *open_provider(bool blocks) {
     cyt_provider *opened = NULL;
     memset(&provider, 0, sizeof(provider));
     memset(adma, 0, sizeof(adma));
+    memset(adma_pending, 0, sizeof(adma_pending));
     if (blocks) {
         cyt_provider_install_r5_transport();
     } else {
@@ -235,8 +302,12 @@ static uint8_t pattern(size_t index, unsigned seed) {
 static void load_request(size_t bytes) {
     const size_t beats = (bytes + 63u) / 64u;
     size_t index;
-    provider.window[CYT_REG_RX_STATUS / 4u] = 0u;
+    provider.rx_present = true;
+    provider.rx_popped = false;
+    memset(provider.rx_data_reads, 0, sizeof(provider.rx_data_reads));
+    memset(provider.rx_attr_reads, 0, sizeof(provider.rx_attr_reads));
     provider.window[CYT_REG_RX_TOKEN / 4u] = 9u;
+    provider.window[CYT_REG_RX_GENERATION / 4u] = 7u;
     provider.window[CYT_REG_RX_BEATS / 4u] = (uint32_t)beats;
     provider.window[CYT_REG_RX_BYTES / 4u] = (uint32_t)bytes;
     for (index = 0u; index < beats; ++index) {
@@ -325,6 +396,177 @@ static void check_send(size_t bytes, const uint8_t *data, bool reachable, uint32
     printf("send %zu B: %u DMA words, %u single accesses\n", bytes, dma_words, single);
 }
 
+static struct cyt_provider_word_range words(uint16_t first, uint16_t count) {
+    return (struct cyt_provider_word_range){first, count};
+}
+
+/* Partial receive of an 808 B request: the syndrome words first, then the header and,
+ * unless `header_only`, the rest asynchronously, then the pop. Words not asked for are
+ * never read, and the pop is accepted without them. */
+static void check_partial_receive(bool blocks, bool header_only, uint32_t dma_words) {
+    static _Alignas(8) uint8_t buffer[4096];
+    const struct cyt_provider_word_range all[2] = {words(0u, 12u), words(24u, 178u)};
+    struct cyt_provider_status_block status;
+    struct cyt_provider_receive receive;
+    struct cyt_provider_packet_metadata metadata;
+    cyt_provider *opened = open_provider(blocks);
+    size_t index;
+
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(!status.receive_pending && status.status.selected && status.status.healthy &&
+           status.status.binding_generation == 7u);
+    assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_WOULD_BLOCK);
+    load_request(REQUEST_BYTES);
+    memset(buffer, 0xa5, sizeof(buffer));
+    memset(&metadata, 0, sizeof(metadata));
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(status.receive_pending);
+    assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_OK);
+    assert(receive.token == 9u && receive.beats == 13u && receive.bytes == REQUEST_BYTES);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(12u, 12u)) ==
+           CYT_PROVIDER_OK);
+    for (index = 48u; index < 96u; ++index) {
+        assert(buffer[index] == pattern(index, 1u));
+    }
+    assert(buffer[47] == 0xa5 && buffer[96] == 0xa5);
+    /* Releasing the packet after only these words. */
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_OK);
+    assert(provider.rx_popped && !status.receive_pending);
+    for (index = 0u; index < 0x400u; ++index) {
+        assert(provider.rx_data_reads[index] == (index >= 12u && index < 24u ? 1u : 0u));
+    }
+
+    load_request(REQUEST_BYTES);
+    memset(buffer, 0xa5, sizeof(buffer));
+    assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(12u, 12u)) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_start(opened, &receive, buffer, all, header_only ? 1u : 2u) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_INVALID_ARGUMENT);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) == CYT_PROVIDER_OK);
+    assert(metadata.beat_count == 13u);
+    for (index = 0u; index < metadata.beat_count; ++index) {
+        assert(metadata.beat_id[index] == 5u);
+        assert(provider.rx_attr_reads[index] == 1u);
+    }
+    for (index = 0u; index < REQUEST_BYTES / 4u; ++index) {
+        assert(provider.rx_data_reads[index] == (header_only && index >= 24u ? 0u : 1u));
+    }
+    for (; index < 0x400u; ++index) {
+        assert(provider.rx_data_reads[index] == 0u);
+    }
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_OK);
+    assert(provider.rx_popped);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(!status.receive_pending);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_OK);
+    for (index = 0u; index < REQUEST_BYTES; ++index) {
+        assert(buffer[index] == (header_only && index >= 96u ? 0xa5 : pattern(index, 1u)));
+    }
+    assert(buffer[REQUEST_BYTES] == 0xa5);
+    assert(provider.dma_words == dma_words);
+    printf("partial receive (%s, %s): %u DMA words, %u single accesses\n",
+           blocks ? "DMA" : "words", header_only ? "header and syndrome" : "whole packet",
+           provider.dma_words, provider.single_accesses);
+}
+
+/* Words read out of order, some twice, and the pop result checks. */
+static void check_receive_order_and_pop_results(bool blocks) {
+    static _Alignas(8) uint8_t buffer[4096];
+    struct cyt_provider_status_block status;
+    struct cyt_provider_receive receive;
+    struct cyt_provider_packet_metadata metadata;
+    cyt_provider *opened = open_provider(blocks);
+    size_t index;
+
+    load_request(REQUEST_BYTES);
+    memset(buffer, 0xa5, sizeof(buffer));
+    assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(200u, 2u)) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(13u, 1u)) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(0u, 7u)) ==
+           CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(0u, 3u)) ==
+           CYT_PROVIDER_OK);
+    for (index = 0u; index < REQUEST_BYTES; ++index) {
+        const bool read = index < 28u || (index >= 52u && index < 56u) || index >= 800u;
+        assert(buffer[index] == (read ? pattern(index, 1u) : 0xa5));
+    }
+    assert(provider.rx_data_reads[0] == 2u && provider.rx_data_reads[6] == 1u &&
+           provider.rx_data_reads[7] == 0u && provider.rx_data_reads[201] == 1u);
+    /* Ranges past the packet's whole words, odd asynchronous starts, unaligned buffers. */
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(200u, 3u)) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    assert(cyt_provider_receive_words(opened, &receive, buffer, words(4u, 0u)) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    assert(cyt_provider_receive_words(opened, &receive, buffer + 2, words(4u, 1u)) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    {
+        const struct cyt_provider_word_range odd = words(13u, 2u);
+        assert(cyt_provider_receive_start(opened, &receive, buffer, &odd, 1u) ==
+               CYT_PROVIDER_INVALID_ARGUMENT);
+    }
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) ==
+           CYT_PROVIDER_INVALID_ARGUMENT);
+    /* Attributes only. */
+    assert(cyt_provider_receive_start(opened, &receive, buffer, NULL, 0u) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) == CYT_PROVIDER_OK);
+    assert(metadata.beat_count == 13u && metadata.beat_id[12] == 5u);
+
+    /* A pop with another token is refused; the status block shows it. */
+    receive.token = 8u;
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(status.receive_pending && !provider.rx_popped);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_PROTOCOL_ERROR);
+    /* A stale binding refuses the pop. */
+    receive.token = 9u;
+    provider.pop_stale = true;
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_STALE);
+    provider.pop_stale = false;
+    /* A status block whose last command is not this pop. */
+    status.last_command = CYT_COMMAND_OK;
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_PROTOCOL_ERROR);
+    assert(cyt_provider_receive_pop(opened, &receive) == CYT_PROVIDER_OK);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_OK);
+    assert(provider.rx_popped && !status.receive_pending);
+
+    /* The next packet: the last command is still the previous packet's successful pop. */
+    load_request(REQUEST_BYTES);
+    provider.window[CYT_REG_RX_TOKEN / 4u] = 10u;
+    assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_OK);
+    assert(receive.token == 10u);
+    assert(cyt_provider_read_status_block(opened, &status) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_popped(&status, &receive) == CYT_PROVIDER_PROTOCOL_ERROR);
+
+    /* A head from another binding generation. */
+    load_request(REQUEST_BYTES);
+    provider.window[CYT_REG_RX_GENERATION / 4u] = 6u;
+    assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_PROTOCOL_ERROR);
+}
+
+static void check_partial_receive_dma_failure(void) {
+    static _Alignas(8) uint8_t buffer[4096];
+    const struct cyt_provider_word_range rest = words(24u, 178u);
+    struct cyt_provider_receive receive;
+    struct cyt_provider_packet_metadata metadata;
+    cyt_provider *opened = open_provider(true);
+    load_request(REQUEST_BYTES);
+    assert(cyt_provider_receive_head(opened, &receive) == CYT_PROVIDER_OK);
+    provider.fail_dma = true;
+    assert(cyt_provider_receive_start(opened, &receive, buffer, &rest, 1u) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive_finish(opened, &receive, &metadata) == CYT_PROVIDER_BUS_ERROR);
+    assert(!provider.rx_popped && provider.window[CYT_REG_RX_POP / 4u] == 0u);
+}
+
 int main(void) {
     static _Alignas(64) uint8_t buffer[4096];
     size_t index;
@@ -358,6 +600,15 @@ int main(void) {
                                     &wait) == CYT_PROVIDER_BUS_ERROR);
         assert(provider.window[CYT_REG_RX_POP / 4u] == 0u);
     }
+    /* Partial receive: syndrome words 12-23 by registers; header (12 words), rest (178
+     * words) and 13 attribute words asynchronously, of which 12 attribute words by DMA. */
+    check_partial_receive(true, false, 12u + 178u + 12u);
+    check_partial_receive(true, true, 12u + 12u);
+    check_partial_receive(false, false, 0u);
+    check_partial_receive(false, true, 0u);
+    check_receive_order_and_pop_results(true);
+    check_receive_order_and_pop_results(false);
+    check_partial_receive_dma_failure();
     puts("firmware_r5_dma_test: PASS");
     return 0;
 }

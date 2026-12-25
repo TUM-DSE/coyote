@@ -70,6 +70,67 @@ static bool r5_write32(void *context, uint16_t offset, uint32_t value) {
     return true;
 }
 
+/* Consecutive registers without read side effects, read as one load-multiple of the exact
+ * word count (eight words per instruction), so the core issues them as one burst. An LDM
+ * from Device memory may be restarted after an exception, which repeats reads; these
+ * registers have no read side effects. */
+#if !defined(CYT_PROVIDER_R5_HOST_MODEL)
+#define R5_LDM_COPY(registers)                                                        \
+    __asm__ volatile("ldm %0, {" registers "}\n\tstm %1, {" registers "}"         \
+                     :                                                                \
+                     : "r"(source), "r"(target)                                       \
+                     : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "memory")
+
+static bool r5_read_registers(void *context, uint16_t offset, size_t words, uint32_t *values) {
+    const volatile uint32_t *source =
+        (const volatile uint32_t *)(uintptr_t)(PROVIDER_BASE + offset);
+    uint32_t *target = values;
+    (void)context;
+    R5_DSB();
+    for (; words >= 8u; words -= 8u, source += 8, target += 8) {
+        R5_LDM_COPY("r4-r10, r12");
+    }
+    switch (words) {
+    case 7u:
+        R5_LDM_COPY("r4-r10");
+        break;
+    case 6u:
+        R5_LDM_COPY("r4-r9");
+        break;
+    case 5u:
+        R5_LDM_COPY("r4-r8");
+        break;
+    case 4u:
+        R5_LDM_COPY("r4-r7");
+        break;
+    case 3u:
+        R5_LDM_COPY("r4-r6");
+        break;
+    case 2u:
+        R5_LDM_COPY("r4-r5");
+        break;
+    case 1u:
+        *target = *source;
+        break;
+    default:
+        break;
+    }
+    R5_DMB();
+    return true;
+}
+#else
+static bool r5_read_registers(void *context, uint16_t offset, size_t words, uint32_t *values) {
+    size_t index;
+    (void)context;
+    R5_DSB();
+    for (index = 0u; index < words; ++index) {
+        values[index] = cyt_r5_bus_read32(PROVIDER_BASE + offset + index * 4u);
+    }
+    R5_DMB();
+    return true;
+}
+#endif
+
 #if CYT_PROVIDER_R5_BLOCKS != 0
 static void copy_words_in(uint16_t offset, uint32_t *data, size_t words) {
     size_t index;
@@ -274,6 +335,58 @@ static bool r5_read_blocks(void *context, const struct cyt_provider_block *block
     return adma_blocks(blocks, count, false);
 }
 
+/* Asynchronous reads: the channels of adma_blocks, started without waiting. Finish reads
+ * the words the DMA does not move and then waits for every started channel. */
+static bool adma_read_started[ADMA_CHANNELS];
+
+static bool r5_start_read_blocks(void *context, const struct cyt_provider_block *blocks,
+                                 size_t count) {
+    unsigned channel;
+    (void)context;
+    if (count > ADMA_CHANNELS) {
+        return false;
+    }
+    R5_DSB();
+    for (channel = 0u; channel < ADMA_CHANNELS; ++channel) {
+        adma_read_started[channel] = false;
+    }
+    for (channel = 0u; channel < count; ++channel) {
+        const struct cyt_provider_block *block = &blocks[channel];
+        const uint32_t memory = cyt_r5_dma_address(block->data);
+        const uint32_t bytes = (uint32_t)(block->words & ~1u) * 4u;
+        if (memory == 0u || bytes == 0u) {
+            continue;
+        }
+        adma_start(channel, PROVIDER_BASE + block->offset, memory, bytes);
+        adma_read_started[channel] = true;
+    }
+    return true;
+}
+
+static bool r5_finish_read_blocks(void *context, const struct cyt_provider_block *blocks,
+                                  size_t count) {
+    bool ok = true;
+    unsigned channel;
+    (void)context;
+    if (count > ADMA_CHANNELS) {
+        return false;
+    }
+    for (channel = 0u; channel < count; ++channel) {
+        const struct cyt_provider_block *block = &blocks[channel];
+        const size_t first = adma_read_started[channel] ? (block->words & ~1u) : 0u;
+        copy_words_in((uint16_t)(block->offset + first * 4u), block->data + first,
+                      block->words - first);
+    }
+    for (channel = 0u; channel < count; ++channel) {
+        if (adma_read_started[channel] && !adma_wait(channel)) {
+            ok = false;
+        }
+        adma_read_started[channel] = false;
+    }
+    R5_DSB();
+    return ok;
+}
+
 static bool r5_write_blocks(void *context, const struct cyt_provider_block *blocks, size_t count) {
     (void)context;
     return adma_blocks(blocks, count, true);
@@ -285,12 +398,15 @@ void cyt_provider_install_r5_transport(void) {
         .context = (void *)0,
         .read32 = r5_read32,
         .write32 = r5_write32,
+        .read_registers = r5_read_registers,
 #if R5_BURST_BLOCKS && !defined(CYT_PROVIDER_R5_HOST_MODEL)
         .read_blocks = r5_read_blocks,
         .write_blocks = r5_write_blocks,
 #elif CYT_PROVIDER_R5_BLOCKS == 2
         .read_blocks = r5_read_blocks,
         .write_blocks = r5_write_blocks,
+        .start_read_blocks = r5_start_read_blocks,
+        .finish_read_blocks = r5_finish_read_blocks,
 #endif
     };
 #if CYT_PROVIDER_R5_BLOCKS == 2

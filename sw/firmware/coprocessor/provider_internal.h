@@ -20,6 +20,16 @@ struct cyt_provider_transport {
      * them, the provider makes one access per word. */
     bool (*read_blocks)(void *context, const struct cyt_provider_block *blocks, size_t count);
     bool (*write_blocks)(void *context, const struct cyt_provider_block *blocks, size_t count);
+    /* Optional: reads `words` consecutive registers without read side effects in one
+     * access sequence (for example one load-multiple). */
+    bool (*read_registers)(void *context, uint16_t offset, size_t words, uint32_t *values);
+    /* Optional asynchronous block reads (as read_blocks): start_read_blocks starts the
+     * copies, finish_read_blocks, called with the same blocks, completes them. The block
+     * memory is undefined in between. */
+    bool (*start_read_blocks)(void *context, const struct cyt_provider_block *blocks,
+                              size_t count);
+    bool (*finish_read_blocks)(void *context, const struct cyt_provider_block *blocks,
+                               size_t count);
 };
 
 void cyt_provider_install_transport(const struct cyt_provider_transport *transport);

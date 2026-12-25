@@ -89,6 +89,85 @@ enum cyt_provider_result cyt_provider_receive(
     struct cyt_provider_packet_metadata *metadata,
     struct cyt_provider_wait *wait);
 
+/* Provider status, receive queue state and the last command result, read as one block
+ * of consecutive registers. */
+struct cyt_provider_status_block {
+    struct cyt_provider_status status;
+    bool receive_pending;
+    uint32_t last_command;
+    uint32_t last_token;
+};
+
+enum cyt_provider_result cyt_provider_read_status_block(
+    cyt_provider *provider,
+    struct cyt_provider_status_block *block);
+
+/* Whole data words `first` to `first + words - 1` of the head packet. They lie at byte
+ * offset 4 * first in the packet and in the receive buffer. */
+struct cyt_provider_word_range {
+    uint16_t first;
+    uint16_t words;
+};
+
+#define CYT_PROVIDER_RECEIVE_RANGES 3u
+
+/* The head packet of the receive queue, read part by part. The fields after `bytes` are
+ * private to the provider. */
+struct cyt_provider_receive {
+    uint32_t token;
+    uint32_t generation;
+    uint32_t beats;
+    uint32_t bytes;
+    uint8_t *buffer;
+    size_t range_count;
+    struct cyt_provider_word_range ranges[CYT_PROVIDER_RECEIVE_RANGES];
+    bool started;
+    _Alignas(8) uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
+};
+
+/* Partial receive. The packet's data words may be read in any order, any number of times,
+ * or not at all, until the packet is popped. The caller has just read the status
+ * (cyt_provider_read_status_block) and found the binding current and a packet pending.
+ *
+ * cyt_provider_receive_head reads the head packet's token, generation, beat and byte
+ * counts as one register block (WOULD_BLOCK if the queue is empty).
+ * cyt_provider_receive_words reads whole words synchronously into `buffer`.
+ * cyt_provider_receive_start starts reading up to CYT_PROVIDER_RECEIVE_RANGES ranges and
+ * the beat attributes, possibly asynchronously; `buffer` (4-byte aligned) and the ranges'
+ * words are undefined until cyt_provider_receive_finish returns OK, which also fills
+ * `metadata`. Ranges given to start begin at an even word.
+ * cyt_provider_receive_pop pops the packet with a posted write. Its result is in the next
+ * status block: cyt_provider_receive_popped. */
+enum cyt_provider_result cyt_provider_receive_head(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive);
+
+enum cyt_provider_result cyt_provider_receive_words(
+    cyt_provider *provider,
+    const struct cyt_provider_receive *receive,
+    void *buffer,
+    struct cyt_provider_word_range range);
+
+enum cyt_provider_result cyt_provider_receive_start(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    void *buffer,
+    const struct cyt_provider_word_range *ranges,
+    size_t count);
+
+enum cyt_provider_result cyt_provider_receive_finish(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    struct cyt_provider_packet_metadata *metadata);
+
+enum cyt_provider_result cyt_provider_receive_pop(
+    cyt_provider *provider,
+    const struct cyt_provider_receive *receive);
+
+enum cyt_provider_result cyt_provider_receive_popped(
+    const struct cyt_provider_status_block *block,
+    const struct cyt_provider_receive *receive);
+
 enum cyt_provider_result cyt_provider_send(
     cyt_provider *provider,
     const void *buffer,

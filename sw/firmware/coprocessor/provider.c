@@ -454,6 +454,235 @@ enum cyt_provider_result cyt_provider_receive(
     return pop_received(provider, generation_before, token);
 }
 
+/* Reads `words` consecutive registers, as one block on a transport that has it. */
+static bool read_registers(cyt_provider *provider, uint16_t offset, size_t words,
+                           uint32_t *values) {
+    size_t index;
+    if (provider->transport.read_registers != (void *)0) {
+        return provider->transport.read_registers(provider->transport.context, offset, words,
+                                                  values);
+    }
+    for (index = 0u; index < words; ++index) {
+        if (!read32(provider, (uint16_t)(offset + index * 4u), &values[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+_Static_assert(CYT_REG_ACTIVE_GENERATION == CYT_REG_STATUS + 4u &&
+                   CYT_REG_ENDPOINT_GENERATION == CYT_REG_STATUS + 8u &&
+                   CYT_REG_COMMAND_GENERATION == CYT_REG_STATUS + 12u &&
+                   CYT_REG_LAST_COMMAND == CYT_REG_STATUS + 16u &&
+                   CYT_REG_LAST_TOKEN == CYT_REG_STATUS + 20u &&
+                   CYT_REG_FAULT == CYT_REG_STATUS + 24u &&
+                   CYT_REG_FAULT_DETAIL == CYT_REG_STATUS + 28u,
+               "the status block is eight consecutive readable registers");
+_Static_assert(CYT_REG_RX_TOKEN == CYT_REG_RX_STATUS + 4u &&
+                   CYT_REG_RX_GENERATION == CYT_REG_RX_STATUS + 8u &&
+                   CYT_REG_RX_BEATS == CYT_REG_RX_STATUS + 12u &&
+                   CYT_REG_RX_BYTES == CYT_REG_RX_STATUS + 16u,
+               "the receive head block is five consecutive readable registers");
+
+enum cyt_provider_result cyt_provider_read_status_block(
+    cyt_provider *provider,
+    struct cyt_provider_status_block *block) {
+    uint32_t values[8];
+    uint32_t raw;
+    if (provider == (void *)0 || block == (void *)0 || !provider->opened) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    if (!read_registers(provider, CYT_REG_STATUS, 8u, values)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    raw = values[0];
+    block->status.binding_generation = values[1];
+    block->status.endpoint_generation = values[2];
+    block->status.fault_code = values[6];
+    block->status.available = (raw & CYT_STATUS_AVAILABLE) != 0u;
+    block->status.healthy = (raw & CYT_STATUS_HEALTHY) != 0u;
+    block->status.selected = (raw & CYT_STATUS_SELECTED) != 0u;
+    block->status.generation_acknowledged = (raw & CYT_STATUS_GENERATION_ACK) != 0u;
+    block->status.quiesce_requested = (raw & CYT_STATUS_QUIESCE_REQUEST) != 0u;
+    block->status.quiesce_acknowledged = (raw & CYT_STATUS_QUIESCE_ACK) != 0u;
+    block->status.idle = (raw & CYT_STATUS_IDLE) != 0u;
+    block->status.aborted = (raw & CYT_STATUS_ABORTED) != 0u;
+    block->receive_pending = (raw & CYT_STATUS_RX_EMPTY) == 0u;
+    block->last_command = values[4];
+    block->last_token = values[5];
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_head(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive) {
+    uint32_t values[5];
+    if (provider == (void *)0 || receive == (void *)0 || !provider->opened) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    receive->buffer = (void *)0;
+    receive->range_count = 0u;
+    receive->started = false;
+    if (!read_registers(provider, CYT_REG_RX_STATUS, 5u, values)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    if ((values[0] & CYT_RX_EMPTY) != 0u) {
+        return CYT_PROVIDER_WOULD_BLOCK;
+    }
+    receive->token = values[1];
+    receive->generation = values[2];
+    receive->beats = values[3];
+    receive->bytes = values[4];
+    if (receive->generation != provider->binding_generation || receive->beats == 0u ||
+        receive->beats > provider->maximum_packet_beats ||
+        receive->beats > CYT_PROVIDER_MAX_PACKET_BEATS || receive->bytes == 0u ||
+        receive->bytes > CYT_PROVIDER_MAX_PACKET_BYTES ||
+        receive->bytes > receive->beats * 64u) {
+        return CYT_PROVIDER_PROTOCOL_ERROR;
+    }
+    return CYT_PROVIDER_OK;
+}
+
+static bool receive_range_valid(const struct cyt_provider_receive *receive,
+                                struct cyt_provider_word_range range) {
+    return range.words != 0u && (uint32_t)range.first + range.words <= receive->bytes / 4u;
+}
+
+enum cyt_provider_result cyt_provider_receive_words(
+    cyt_provider *provider,
+    const struct cyt_provider_receive *receive,
+    void *buffer,
+    struct cyt_provider_word_range range) {
+    uint8_t *output = buffer;
+    if (provider == (void *)0 || receive == (const void *)0 || output == (void *)0 ||
+        !provider->opened || ((uintptr_t)output & 3u) != 0u ||
+        !receive_range_valid(receive, range)) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    return read_registers(provider, (uint16_t)(CYT_RX_DATA_BASE + range.first * 4u), range.words,
+                          (uint32_t *)(void *)(output + range.first * 4u))
+               ? CYT_PROVIDER_OK
+               : CYT_PROVIDER_BUS_ERROR;
+}
+
+/* The blocks of a started receive: its data ranges, then the beat attributes. */
+static size_t receive_blocks_of(const struct cyt_provider_receive *receive,
+                                struct cyt_provider_block *blocks) {
+    size_t index;
+    for (index = 0u; index < receive->range_count; ++index) {
+        const struct cyt_provider_word_range range = receive->ranges[index];
+        blocks[index] = (struct cyt_provider_block){
+            (uint16_t)(CYT_RX_DATA_BASE + range.first * 4u), range.words,
+            (uint32_t *)(void *)(receive->buffer + range.first * 4u)};
+    }
+    blocks[index] = (struct cyt_provider_block){
+        CYT_RX_ATTR_BASE, (uint16_t)receive->beats,
+        (uint32_t *)(uintptr_t)receive->attributes};
+    return index + 1u;
+}
+
+static bool asynchronous_reads(const cyt_provider *provider) {
+    return provider->transport.start_read_blocks != (void *)0 &&
+           provider->transport.finish_read_blocks != (void *)0;
+}
+
+enum cyt_provider_result cyt_provider_receive_start(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    void *buffer,
+    const struct cyt_provider_word_range *ranges,
+    size_t count) {
+    struct cyt_provider_block blocks[CYT_PROVIDER_RECEIVE_RANGES + 1u];
+    size_t index;
+    if (provider == (void *)0 || receive == (void *)0 || buffer == (void *)0 ||
+        (ranges == (const void *)0 && count != 0u) || !provider->opened ||
+        receive->started || count > CYT_PROVIDER_RECEIVE_RANGES ||
+        ((uintptr_t)buffer & 3u) != 0u) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    for (index = 0u; index < count; ++index) {
+        if (!receive_range_valid(receive, ranges[index]) || (ranges[index].first & 1u) != 0u) {
+            return CYT_PROVIDER_INVALID_ARGUMENT;
+        }
+        receive->ranges[index] = ranges[index];
+    }
+    receive->buffer = buffer;
+    receive->range_count = count;
+    count = receive_blocks_of(receive, blocks);
+    if (asynchronous_reads(provider) &&
+        !provider->transport.start_read_blocks(provider->transport.context, blocks, count)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    receive->started = true;
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_finish(
+    cyt_provider *provider,
+    struct cyt_provider_receive *receive,
+    struct cyt_provider_packet_metadata *metadata) {
+    struct cyt_provider_block blocks[CYT_PROVIDER_RECEIVE_RANGES + 1u];
+    size_t count;
+    size_t block;
+    uint32_t beat;
+    bool copied = true;
+    if (provider == (void *)0 || receive == (void *)0 || metadata == (void *)0 ||
+        !provider->opened || !receive->started) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    count = receive_blocks_of(receive, blocks);
+    receive->started = false;
+    if (asynchronous_reads(provider)) {
+        copied = provider->transport.finish_read_blocks(provider->transport.context, blocks,
+                                                        count);
+    } else if (provider->transport.read_blocks != (void *)0) {
+        copied = provider->transport.read_blocks(provider->transport.context, blocks, count);
+    } else {
+        for (block = 0u; copied && block < count; ++block) {
+            size_t word;
+            for (word = 0u; copied && word < blocks[block].words; ++word) {
+                copied = read32(provider, (uint16_t)(blocks[block].offset + word * 4u),
+                                &blocks[block].data[word]);
+            }
+        }
+    }
+    if (!copied) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    metadata->beat_count = receive->beats;
+    for (beat = 0u; beat < receive->beats; ++beat) {
+        metadata->beat_id[beat] = (uint8_t)(receive->attributes[beat] & UINT32_C(0x3f));
+        if (((receive->attributes[beat] >> 6u) & 1u) != (beat + 1u == receive->beats)) {
+            return CYT_PROVIDER_PROTOCOL_ERROR;
+        }
+    }
+    return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_receive_pop(
+    cyt_provider *provider,
+    const struct cyt_provider_receive *receive) {
+    if (provider == (void *)0 || receive == (const void *)0 || !provider->opened ||
+        receive->started) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    return write32(provider, CYT_REG_RX_POP, receive->token) ? CYT_PROVIDER_OK
+                                                             : CYT_PROVIDER_BUS_ERROR;
+}
+
+enum cyt_provider_result cyt_provider_receive_popped(
+    const struct cyt_provider_status_block *block,
+    const struct cyt_provider_receive *receive) {
+    if (block == (const void *)0 || receive == (const void *)0) {
+        return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    if (((block->last_command >> 8u) & UINT32_C(0xff)) != CYT_OPCODE_RX_POP ||
+        block->last_token != receive->token) {
+        return CYT_PROVIDER_PROTOCOL_ERROR;
+    }
+    return command_result(block->last_command);
+}
+
 /* Stages a packet as at most four blocks: the full beats straight from the buffer, the
  * zero-padded final partial beat, and the keep and attribute words. */
 static enum cyt_provider_result stage_blocks(
