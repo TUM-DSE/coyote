@@ -55,7 +55,28 @@ typedef struct {
     uint8_t rx_id[MOCK_BEATS];
     bool rx_last[MOCK_BEATS];
     uint32_t rx_data_reads;
+
+    /* MMIO proxy, with the token and status semantics of the provider RTL. */
+    uint32_t mmio_token;
+    uint32_t mmio_completion_token;
+    bool mmio_done;
+    uint8_t mmio_result;
+    uint8_t mmio_inject_result;
+    uint32_t mmio_address;
+    uint32_t mmio_write_lo;
+    uint32_t mmio_write_hi;
+    uint32_t mmio_operation;
+    uint64_t mmio_read;
+    uint64_t mmio_stored;
+    uint32_t mmio_stored_address;
+    uint32_t mmio_token_reads;
+    uint32_t mmio_operations;
 } mock_provider;
+
+static uint64_t mock_mmio_read_pattern(uint32_t address) {
+    return ((uint64_t)(UINT32_C(0x5a5a0000) | address) << 32u) |
+           (uint64_t)(address ^ UINT32_C(0xdeadbeef));
+}
 
 static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
     mock_provider *mock = context;
@@ -107,6 +128,26 @@ static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
         return true;
     case CYT_REG_RX_BYTES:
         *value = mock->rx_bytes;
+        return true;
+    case CYT_REG_MMIO_TOKEN:
+        ++mock->mmio_token_reads;
+        *value = mock->mmio_token;
+        return true;
+    case CYT_REG_MMIO_STATUS:
+        /* Busy is bit 0, done bit 1, the operation's write flag bit 2, and the result
+         * code bits 6:3, as in the provider RTL. */
+        *value = (mock->mmio_done ? UINT32_C(2) : 0u) |
+                 ((mock->mmio_operation & 1u) != 0u ? UINT32_C(4) : 0u) |
+                 ((uint32_t)(mock->mmio_result & 0xfu) << 3u);
+        return true;
+    case CYT_REG_MMIO_RESULT:
+        *value = mock->mmio_result;
+        return true;
+    case CYT_REG_MMIO_READ_LO:
+        *value = (uint32_t)mock->mmio_read;
+        return true;
+    case CYT_REG_MMIO_READ_HI:
+        *value = (uint32_t)(mock->mmio_read >> 32u);
         return true;
     case CYT_REG_RX_NONZERO_BEATS_LO:
     case CYT_REG_RX_NONZERO_BEATS_HI: {
@@ -249,6 +290,40 @@ static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
         mock->registers[CYT_REG_COMMAND_GENERATION / 4u] = value;
     } else if (offset == CYT_REG_TX_CANCEL) {
         mock->last_command = CYT_COMMAND_OK;
+    } else if (offset == CYT_REG_MMIO_ADDRESS) {
+        mock->mmio_address = value;
+    } else if (offset == CYT_REG_MMIO_WRITE_LO) {
+        mock->mmio_write_lo = value;
+    } else if (offset == CYT_REG_MMIO_WRITE_HI) {
+        mock->mmio_write_hi = value;
+    } else if (offset == CYT_REG_MMIO_OPERATION) {
+        mock->mmio_operation = value;
+    } else if (offset == CYT_REG_MMIO_SUBMIT) {
+        if (mock->mmio_done) {
+            mock->last_command = UINT32_C(11); /* RESULT_BUSY */
+        } else if (value != mock->mmio_token) {
+            mock->last_command = UINT32_C(3); /* RESULT_BAD_TOKEN */
+        } else {
+            mock->last_command = CYT_COMMAND_OK;
+            mock->mmio_done = true;
+            mock->mmio_completion_token = value;
+            mock->mmio_result = mock->mmio_inject_result;
+            mock->mmio_inject_result = 0u;
+            ++mock->mmio_operations;
+            mock->mmio_read = mock_mmio_read_pattern(mock->mmio_address);
+            if ((mock->mmio_operation & 1u) != 0u) {
+                mock->mmio_stored = ((uint64_t)mock->mmio_write_hi << 32u) | mock->mmio_write_lo;
+                mock->mmio_stored_address = mock->mmio_address;
+            }
+        }
+    } else if (offset == CYT_REG_MMIO_ACK) {
+        if (!mock->mmio_done || value != mock->mmio_completion_token) {
+            mock->last_command = UINT32_C(3); /* RESULT_BAD_TOKEN */
+        } else {
+            mock->mmio_done = false;
+            ++mock->mmio_token;
+            mock->last_command = CYT_COMMAND_OK;
+        }
     }
     return true;
 }
@@ -265,6 +340,7 @@ static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
                         (uint32_t)transmit_depth << 16u |
                         (uint32_t)receive_depth << 8u | queue_max_beats;
     mock->features = features;
+    mock->mmio_token = 1u;
     transport.context = mock;
     transport.read32 = mock_read32;
     transport.write32 = mock_write32;
@@ -474,12 +550,79 @@ static void test_rx_occupancy_matches_full_reads(void) {
            (unsigned)reads_full);
 }
 
+static void test_mmio_token_cache_and_status_result(void) {
+    static mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_wait wait;
+    cyt_provider *provider;
+    uint64_t value;
+    uint32_t index;
+
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
+    provider = open_provider(&mock, &identity);
+
+    /* The first operation reads the token; later operations use the cached value. */
+    wait.polls_left = 8u;
+    assert(cyt_provider_app_read64(provider, 0x10u, &value, &wait) == CYT_PROVIDER_OK);
+    assert(value == mock_mmio_read_pattern(0x10u));
+    assert(mock.mmio_token_reads == 1u);
+    for (index = 0u; index < 5u; ++index) {
+        wait.polls_left = 8u;
+        assert(cyt_provider_app_read64(provider, (uint16_t)(0x20u + index * 8u), &value, &wait) ==
+               CYT_PROVIDER_OK);
+        assert(value == mock_mmio_read_pattern(0x20u + index * 8u));
+    }
+    assert(mock.mmio_token_reads == 1u);
+    assert(mock.mmio_token == 7u);
+
+    /* A write carries its data and byte strobe to the device. */
+    wait.polls_left = 8u;
+    assert(cyt_provider_app_write64(provider, 0x40u, UINT64_C(0x1122334455667788), 0xffu, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(mock.mmio_stored == UINT64_C(0x1122334455667788));
+    assert(mock.mmio_stored_address == 0x40u);
+    assert(mock.mmio_operation == ((UINT32_C(0xff) << 1u) | 1u));
+    assert(mock.mmio_token_reads == 1u);
+
+    /* The result code from the status word reaches the caller. */
+    {
+        static const struct {
+            uint8_t code;
+            enum cyt_provider_result expected;
+        } cases[] = {
+            {13u, CYT_PROVIDER_TIMEOUT},
+            {14u, CYT_PROVIDER_SLVERR},
+            {15u, CYT_PROVIDER_DECERR},
+            {12u, CYT_PROVIDER_RECOVERY_REQUIRED},
+        };
+        for (index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+            mock.mmio_inject_result = cases[index].code;
+            wait.polls_left = 8u;
+            assert(cyt_provider_app_read64(provider, 0x80u, &value, &wait) == cases[index].expected);
+        }
+    }
+
+    /* A token the device has advanced past is rejected at submit, which clears the cache. The
+     * next operation rereads the token and succeeds. */
+    mock.mmio_token += 3u;
+    wait.polls_left = 8u;
+    assert(cyt_provider_app_read64(provider, 0x90u, &value, &wait) != CYT_PROVIDER_OK);
+    assert(mock.mmio_token_reads == 1u);
+    wait.polls_left = 8u;
+    assert(cyt_provider_app_read64(provider, 0x90u, &value, &wait) == CYT_PROVIDER_OK);
+    assert(value == mock_mmio_read_pattern(0x90u));
+    assert(mock.mmio_token_reads == 2u);
+    printf("mmio token reads %u for %u operations\n", (unsigned)mock.mmio_token_reads,
+           (unsigned)mock.mmio_operations);
+}
+
 int main(void) {
     test_default_capacity();
     test_negotiated_two_by_four();
     test_incoherent_shape_rejected_before_publication();
     test_tx_defaults_match_full_writes();
     test_rx_occupancy_matches_full_reads();
+    test_mmio_token_cache_and_status_result();
     puts("firmware_provider_test: PASS");
     return 0;
 }

@@ -6,6 +6,8 @@ struct cyt_provider {
     uint32_t endpoint_generation;
     uint32_t binding_generation;
     uint16_t maximum_packet_beats;
+    uint32_t mmio_token;
+    bool mmio_token_known;
     bool opened;
     bool tx_defaults;
     bool rx_nonzero_beats;
@@ -146,6 +148,7 @@ enum cyt_provider_result cyt_provider_open(
     singleton.transport = installed_transport;
     singleton.opened = false;
     singleton.binding_generation = 0u;
+    singleton.mmio_token_known = false;
     if (!read32(&singleton, CYT_REG_MAGIC, &magic) ||
         !read32(&singleton, CYT_REG_VERSION, &version) ||
         !read32(&singleton, CYT_REG_STREAM_SHAPE, &stream_shape) ||
@@ -237,6 +240,7 @@ enum cyt_provider_result cyt_provider_refresh_binding(cyt_provider *provider) {
         return CYT_PROVIDER_STALE;
     }
     provider->binding_generation = generation;
+    provider->mmio_token_known = false;
     return CYT_PROVIDER_OK;
 }
 
@@ -486,13 +490,26 @@ enum cyt_provider_result cyt_provider_send(
     return read_last_result(provider);
 }
 
+/* The MMIO token for the next operation. The provider advances its token on every
+ * acknowledged operation, so firmware reads it once and then keeps the value. A stale
+ * value is rejected at submit with a bad-token result, which clears the cache. */
+static enum cyt_provider_result mmio_token_for_submit(cyt_provider *provider, uint32_t *token) {
+    if (!provider->mmio_token_known) {
+        if (!read32(provider, CYT_REG_MMIO_TOKEN, &provider->mmio_token)) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        provider->mmio_token_known = true;
+    }
+    *token = provider->mmio_token;
+    return CYT_PROVIDER_OK;
+}
+
 static enum cyt_provider_result wait_mmio(
     cyt_provider *provider,
     uint32_t token,
     uint64_t *read_value,
     struct cyt_provider_wait *wait) {
     uint32_t status;
-    uint32_t result_value;
     enum cyt_provider_result result;
     for (;;) {
         if (!read32(provider, CYT_REG_MMIO_STATUS, &status)) {
@@ -506,10 +523,8 @@ static enum cyt_provider_result wait_mmio(
             return result;
         }
     }
-    if (!read32(provider, CYT_REG_MMIO_RESULT, &result_value)) {
-        return CYT_PROVIDER_BUS_ERROR;
-    }
-    result = command_result(result_value);
+    /* The status word that shows done also carries the operation's result code. */
+    result = command_result((status >> CYT_MMIO_RESULT_SHIFT) & CYT_MMIO_RESULT_MASK);
     if (result == CYT_PROVIDER_OK && read_value != (void *)0) {
         uint32_t low;
         uint32_t high;
@@ -522,6 +537,7 @@ static enum cyt_provider_result wait_mmio(
     if (!write32(provider, CYT_REG_MMIO_ACK, token)) {
         return CYT_PROVIDER_BUS_ERROR;
     }
+    provider->mmio_token = token + 1u;
     return result;
 }
 
@@ -539,14 +555,22 @@ enum cyt_provider_result cyt_provider_app_read64(
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
-    if (!read32(provider, CYT_REG_MMIO_TOKEN, &token) ||
-        !write32(provider, CYT_REG_MMIO_ADDRESS, application_offset) ||
+    result = mmio_token_for_submit(provider, &token);
+    if (result != CYT_PROVIDER_OK) {
+        return result;
+    }
+    if (!write32(provider, CYT_REG_MMIO_ADDRESS, application_offset) ||
         !write32(provider, CYT_REG_MMIO_OPERATION, 0u) ||
         !write32(provider, CYT_REG_MMIO_SUBMIT, token)) {
+        provider->mmio_token_known = false;
         return CYT_PROVIDER_BUS_ERROR;
     }
     result = read_last_result(provider);
-    return result == CYT_PROVIDER_OK ? wait_mmio(provider, token, value, wait) : result;
+    if (result != CYT_PROVIDER_OK) {
+        provider->mmio_token_known = false;
+        return result;
+    }
+    return wait_mmio(provider, token, value, wait);
 }
 
 enum cyt_provider_result cyt_provider_app_write64(
@@ -564,16 +588,24 @@ enum cyt_provider_result cyt_provider_app_write64(
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
-    if (!read32(provider, CYT_REG_MMIO_TOKEN, &token) ||
-        !write32(provider, CYT_REG_MMIO_ADDRESS, application_offset) ||
+    result = mmio_token_for_submit(provider, &token);
+    if (result != CYT_PROVIDER_OK) {
+        return result;
+    }
+    if (!write32(provider, CYT_REG_MMIO_ADDRESS, application_offset) ||
         !write32(provider, CYT_REG_MMIO_WRITE_LO, (uint32_t)value) ||
         !write32(provider, CYT_REG_MMIO_WRITE_HI, (uint32_t)(value >> 32u)) ||
         !write32(provider, CYT_REG_MMIO_OPERATION, ((uint32_t)byte_strobe << 1u) | 1u) ||
         !write32(provider, CYT_REG_MMIO_SUBMIT, token)) {
+        provider->mmio_token_known = false;
         return CYT_PROVIDER_BUS_ERROR;
     }
     result = read_last_result(provider);
-    return result == CYT_PROVIDER_OK ? wait_mmio(provider, token, (void *)0, wait) : result;
+    if (result != CYT_PROVIDER_OK) {
+        provider->mmio_token_known = false;
+        return result;
+    }
+    return wait_mmio(provider, token, (void *)0, wait);
 }
 
 enum cyt_provider_result cyt_provider_set_idle(cyt_provider *provider, bool idle) {

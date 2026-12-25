@@ -81,6 +81,10 @@
 #define CYT_TX_FULL (UINT32_C(1) << 0)
 #define CYT_MMIO_BUSY (UINT32_C(1) << 0)
 #define CYT_MMIO_DONE (UINT32_C(1) << 1)
+/* MMIO_STATUS bits 6:3 hold the 4-bit result code of the last operation. The provider only
+ * reports codes 0 and 12 through 15 there, so the four bits are sufficient. */
+#define CYT_MMIO_RESULT_SHIFT 3u
+#define CYT_MMIO_RESULT_MASK UINT32_C(0xf)
 
 #define CYT_COMMAND_OK UINT32_C(0)
 #define CYT_COMMAND_EMPTY UINT32_C(1)
