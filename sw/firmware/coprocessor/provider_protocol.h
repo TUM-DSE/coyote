@@ -54,6 +54,15 @@
 #define CYT_REG_MMIO_RESULT UINT16_C(0x01a8)
 #define CYT_REG_MMIO_ACK UINT16_C(0x01ac)
 
+#define CYT_REG_MOVER_RX_ADDRESS UINT16_C(0x01c0)
+#define CYT_REG_MOVER_RX_CAPACITY UINT16_C(0x01c4)
+#define CYT_REG_MOVER_RX_DESCRIPTOR UINT16_C(0x01c8)
+#define CYT_REG_MOVER_RX_ARM UINT16_C(0x01cc)
+#define CYT_REG_MOVER_TX_ADDRESS UINT16_C(0x01d0)
+#define CYT_REG_MOVER_TX_COMPLETION UINT16_C(0x01d4)
+#define CYT_REG_MOVER_TX_PULL UINT16_C(0x01d8)
+#define CYT_REG_MOVER_STATUS UINT16_C(0x01dc)
+
 #define CYT_RX_DATA_BASE UINT16_C(0x1000)
 #define CYT_RX_ATTR_BASE UINT16_C(0x2200)
 #define CYT_TX_DATA_BASE UINT16_C(0x3000)
@@ -66,7 +75,19 @@
 #define CYT_PROVIDER_FEATURE_PRESENT (UINT32_C(1) << 31)
 #define CYT_PROVIDER_FEATURE_TX_DEFAULTS (UINT32_C(1) << 0)
 #define CYT_PROVIDER_FEATURE_RX_NONZERO_BEATS (UINT32_C(1) << 1)
+#define CYT_PROVIDER_FEATURE_MOVER (UINT32_C(1) << 2)
 #define CYT_TX_DEFAULTS_ENABLE (UINT32_C(1) << 8)
+
+/* Packet mover. The RX descriptor holds the token (written last), the info word
+ * (bytes [12:0], beats [22:16], too large [30]), the generation, a zero word, and
+ * one attribute byte per beat (ID | last << 6). The TX completion word is done [31],
+ * token [23:8] and result [7:0]. MOVER_STATUS [11:8] is log2 of the bus bytes, and
+ * its RX and TX results are in [23:16] and [31:24]. */
+#define CYT_MOVER_DESCRIPTOR_BYTES 80u
+#define CYT_MOVER_COMPLETION_BYTES 16u
+#define CYT_MOVER_RX_TOO_LARGE (UINT32_C(1) << 30)
+#define CYT_MOVER_TX_DONE (UINT32_C(1) << 31)
+#define CYT_MOVER_TX_BUSY (UINT32_C(3) << 2)
 
 #define CYT_STATUS_AVAILABLE (UINT32_C(1) << 0)
 #define CYT_STATUS_HEALTHY (UINT32_C(1) << 2)

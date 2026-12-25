@@ -55,11 +55,138 @@ typedef struct {
     uint8_t rx_id[MOCK_BEATS];
     bool rx_last[MOCK_BEATS];
     uint32_t rx_data_reads;
+
+    /* Packet mover, as the provider RTL: an arm allows one push of the queued
+     * packet, a doorbell pulls and commits, and both publish into memory. */
+    uint32_t reads;
+    bool rx_present;
+    bool mover_armed;
+    uint32_t mover_rx_address;
+    uint32_t mover_rx_capacity;
+    uint32_t mover_rx_descriptor;
+    uint32_t mover_tx_address;
+    uint32_t mover_tx_completion;
+    uint32_t mover_tx_result;
+    uint32_t mover_arms;
+    uint32_t rx_token;
+    uint32_t tx_token;
+    bool hold_pull;
+    bool held_pull;
+    bool refuse_pull;
 } mock_provider;
+
+/* Bus addresses for host memory: a mapping keeps the 4 KB page offset, so the
+ * alignment the firmware checks is the host alignment. */
+#define BUS_REGIONS 8u
+static struct {
+    uintptr_t host;
+    size_t bytes;
+    uint32_t bus;
+} bus_regions[BUS_REGIONS];
+static uint32_t bus_regions_used;
+static const void *unmapped_buffer;
+
+static uint32_t mock_bus_address(void *context, const volatile void *local, size_t bytes) {
+    const uintptr_t host = (uintptr_t)local;
+    uint32_t index;
+    (void)context;
+    if (local == unmapped_buffer) {
+        return 0u;
+    }
+    for (index = 0u; index < bus_regions_used; ++index) {
+        if (host >= bus_regions[index].host &&
+            host + bytes <= bus_regions[index].host + bus_regions[index].bytes) {
+            return bus_regions[index].bus + (uint32_t)(host - bus_regions[index].host);
+        }
+    }
+    assert(bus_regions_used < BUS_REGIONS);
+    bus_regions[bus_regions_used].host = host;
+    bus_regions[bus_regions_used].bytes = bytes;
+    bus_regions[bus_regions_used].bus =
+        UINT32_C(0xffe00000) + bus_regions_used * UINT32_C(0x2000) + (uint32_t)(host & 0xfffu);
+    return bus_regions[bus_regions_used++].bus;
+}
+
+static uint8_t *bus_host(uint32_t bus, size_t bytes) {
+    uint32_t index;
+    for (index = 0u; index < bus_regions_used; ++index) {
+        if (bus >= bus_regions[index].bus &&
+            bus + bytes <= bus_regions[index].bus + bus_regions[index].bytes) {
+            return (uint8_t *)(bus_regions[index].host + (bus - bus_regions[index].bus));
+        }
+    }
+    assert(!"mover address outside the mapped buffers");
+    return NULL;
+}
+
+static uint32_t memory_barriers;
+
+static void mock_memory_barrier(void *context) {
+    (void)context;
+    ++memory_barriers;
+}
+
+static void store_le32(uint8_t *bytes, uint32_t value) {
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8u);
+    bytes[2] = (uint8_t)(value >> 16u);
+    bytes[3] = (uint8_t)(value >> 24u);
+}
+
+static void mover_push(mock_provider *mock) {
+    uint8_t *descriptor;
+    uint32_t beat;
+    if (!mock->mover_armed || !mock->rx_present) {
+        return;
+    }
+    mock->mover_armed = false;
+    descriptor = bus_host(mock->mover_rx_descriptor, CYT_MOVER_DESCRIPTOR_BYTES);
+    store_le32(descriptor + 4u, mock->rx_bytes | (mock->rx_beats << 16u) |
+               (mock->rx_bytes > mock->mover_rx_capacity ? CYT_MOVER_RX_TOO_LARGE : 0u));
+    store_le32(descriptor + 8u, 7u);
+    if (mock->rx_bytes <= mock->mover_rx_capacity) {
+        uint8_t *buffer = bus_host(mock->mover_rx_address, mock->rx_bytes);
+        uint32_t offset;
+        for (offset = 0u; offset < mock->rx_bytes; ++offset) {
+            const uint32_t word = mock->rx_data[offset / 64u][(offset % 64u) / 4u];
+            buffer[offset] = (uint8_t)(word >> ((offset % 4u) * 8u));
+        }
+        for (beat = 0u; beat < mock->rx_beats; ++beat) {
+            descriptor[16u + beat] = (uint8_t)(mock->rx_id[beat] | (mock->rx_last[beat] << 6u));
+        }
+        mock->rx_present = false;
+    }
+    store_le32(descriptor, ++mock->rx_token);
+}
+
+static void mover_pull(mock_provider *mock, uint32_t value) {
+    const uint32_t bytes = value & 0x1fffu;
+    const uint8_t *source = bus_host(mock->mover_tx_address, bytes);
+    uint32_t beat;
+    uint32_t byte_index;
+    mock->wire.beats = (bytes + 63u) / 64u;
+    for (beat = 0u; beat < mock->wire.beats; ++beat) {
+        const uint32_t valid = bytes - beat * 64u < 64u ? bytes - beat * 64u : 64u;
+        for (byte_index = 0u; byte_index < 64u; ++byte_index) {
+            mock->wire.bytes[beat][byte_index] =
+                byte_index < valid ? source[beat * 64u + byte_index] : 0u;
+        }
+        mock->wire.keep[beat] = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - 1u;
+        mock->wire.id[beat] = (uint8_t)((value >> 16u) & 0x3fu);
+        mock->wire.last[beat] = beat + 1u == mock->wire.beats;
+    }
+    store_le32(bus_host(mock->mover_tx_completion, 4u),
+               CYT_MOVER_TX_DONE | (mock->tx_token++ << 8u));
+}
 
 static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
     mock_provider *mock = context;
+    ++mock->reads;
     switch (offset) {
+    case CYT_REG_MOVER_STATUS:
+        *value = (mock->mover_tx_result << 24u) | (UINT32_C(4) << 8u) |
+                 (mock->held_pull ? UINT32_C(8) : 0u) | (mock->mover_armed ? 1u : 0u);
+        return true;
     case CYT_REG_MAGIC:
         *value = CYT_PROVIDER_MAGIC;
         return true;
@@ -238,6 +365,30 @@ static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
         mock->stage_defaults = (value & CYT_TX_DEFAULTS_ENABLE) != 0u;
         mock->stage_default_id = (uint8_t)(value & 0x3fu);
     }
+    if (offset == CYT_REG_MOVER_RX_ADDRESS) {
+        mock->mover_rx_address = value;
+    } else if (offset == CYT_REG_MOVER_RX_CAPACITY) {
+        mock->mover_rx_capacity = value;
+    } else if (offset == CYT_REG_MOVER_RX_DESCRIPTOR) {
+        mock->mover_rx_descriptor = value;
+    } else if (offset == CYT_REG_MOVER_TX_ADDRESS) {
+        mock->mover_tx_address = value;
+    } else if (offset == CYT_REG_MOVER_TX_COMPLETION) {
+        mock->mover_tx_completion = value;
+    } else if (offset == CYT_REG_MOVER_RX_ARM) {
+        ++mock->mover_arms;
+        mock->mover_armed = true;
+        mock->last_command = CYT_COMMAND_OK;
+        mover_push(mock);
+    } else if (offset == CYT_REG_MOVER_TX_PULL) {
+        if (mock->refuse_pull) {
+            mock->mover_tx_result = CYT_COMMAND_STALE;
+        } else if (mock->hold_pull) {
+            mock->held_pull = true;
+        } else {
+            mover_pull(mock, value);
+        }
+    }
     if (offset == CYT_REG_IDENTITY_COMMIT) {
         ++mock->endpoint_generation;
         mock->last_command = CYT_COMMAND_OK;
@@ -256,7 +407,7 @@ static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
 static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
                             uint8_t transmit_depth, uint8_t stream_max_beats,
                             uint8_t queue_max_beats, uint32_t features) {
-    struct cyt_provider_transport transport;
+    struct cyt_provider_transport transport = {0};
     memset(mock, 0, sizeof(*mock));
     mock->stream_shape = (UINT32_C(6) << 24u) |
                          (uint32_t)stream_max_beats << 16u |
@@ -268,6 +419,10 @@ static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
     transport.context = mock;
     transport.read32 = mock_read32;
     transport.write32 = mock_write32;
+    if ((features & CYT_PROVIDER_FEATURE_MOVER) != 0u) {
+        transport.bus_address = mock_bus_address;
+        transport.memory_barrier = mock_memory_barrier;
+    }
     cyt_provider_install_transport(&transport);
 }
 
@@ -474,12 +629,186 @@ static void test_rx_occupancy_matches_full_reads(void) {
            (unsigned)reads_full);
 }
 
+#define MOVER_FEATURES (CYT_PROVIDER_FEATURE_PRESENT | CYT_PROVIDER_FEATURE_TX_DEFAULTS | \
+                        CYT_PROVIDER_FEATURE_RX_NONZERO_BEATS | CYT_PROVIDER_FEATURE_MOVER)
+
+static uint8_t mover_buffer[4096] __attribute__((aligned(64)));
+
+/* A pushed request equals the register path's, and the receive that returns it makes
+ * no provider access: the arm happens in the receive that found nothing. */
+static void test_mover_receive_matches_register_path(void) {
+    static mock_provider mock;
+    static uint8_t reference[808];
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata;
+    struct cyt_provider_wait wait = {.polls_left = 0u};
+    cyt_provider *provider;
+    size_t length;
+    uint32_t reads;
+    uint32_t writes;
+    size_t beat;
+    int round;
+
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
+    load_request(&mock);
+    provider = open_provider(&mock, &identity);
+    assert(cyt_provider_receive(provider, reference, sizeof(reference), &length, &metadata,
+                                NULL) == CYT_PROVIDER_OK);
+
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES);
+    provider = open_provider(&mock, &identity);
+    assert(mock.mover_rx_descriptor != 0u && mock.mover_tx_completion != 0u);
+    for (round = 0; round < 3; ++round) {
+        memset(mover_buffer, 0xa5, sizeof(mover_buffer));
+        assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+               CYT_PROVIDER_WOULD_BLOCK);
+        assert(mock.mover_arms == (uint32_t)round + 1u);
+        assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+               CYT_PROVIDER_WOULD_BLOCK);
+        assert(mock.mover_arms == (uint32_t)round + 1u);
+        load_request(&mock);
+        mock.rx_present = true;
+        mover_push(&mock);
+        reads = mock.reads;
+        writes = mock.writes;
+        assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+               CYT_PROVIDER_OK);
+        assert(mock.reads == reads && mock.writes == writes);
+        assert(length == 808u && metadata.beat_count == 13u);
+        assert(memcmp(mover_buffer, reference, 808u) == 0);
+        assert(mover_buffer[808] == 0xa5);
+        for (beat = 0u; beat < 13u; ++beat) {
+            assert(metadata.beat_id[beat] == 9u);
+        }
+    }
+    printf("mover receive: 0 provider accesses (arm in the waiting receive)\n");
+}
+
+/* A pulled response leaves the provider as the register path's; the send posts the
+ * doorbell without reading the provider. */
+static void test_mover_send_matches_register_path(void) {
+    static mock_provider mock;
+    static wire_capture reference;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata;
+    struct cyt_provider_wait wait = {.polls_left = 4u};
+    cyt_provider *provider;
+    uint32_t reference_writes;
+    uint32_t reads;
+    uint32_t writes;
+    size_t beat;
+    int round;
+
+    fill_response(mover_buffer);
+    send_response(0u, mover_buffer, &reference, &reference_writes);
+
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES);
+    provider = open_provider(&mock, &identity);
+    memset(&metadata, 0, sizeof(metadata));
+    metadata.beat_count = 56u;
+    for (beat = 0u; beat < 56u; ++beat) {
+        metadata.beat_id[beat] = RESPONSE_ID;
+    }
+    for (round = 0; round < 3; ++round) {
+        memset(&mock.wire, 0, sizeof(mock.wire));
+        reads = mock.reads;
+        writes = mock.writes;
+        assert(cyt_provider_send(provider, mover_buffer, RESPONSE_BYTES, &metadata, &wait) ==
+               CYT_PROVIDER_OK);
+        assert(mock.reads == reads);
+        assert(mock.writes - writes == (round == 0 ? 2u : 1u));
+        assert(memcmp(&mock.wire, &reference, sizeof(reference)) == 0);
+    }
+    printf("mover send: %u provider write, no read (register path %u writes)\n",
+           (unsigned)(mock.writes - writes), (unsigned)reference_writes);
+}
+
+/* The next send waits for the previous pull's completion; a refused doorbell is
+ * reported by the next send through the mover status. */
+static void test_mover_send_completion(void) {
+    static mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata = {.beat_count = 2u, .beat_id = {3, 3}};
+    struct cyt_provider_wait wait = {.polls_left = 3u};
+    cyt_provider *provider;
+
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES);
+    provider = open_provider(&mock, &identity);
+    memset(mover_buffer, 0x11, 92u);
+    mock.hold_pull = true;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) ==
+           CYT_PROVIDER_TIMEOUT);
+    mock.hold_pull = false;
+    mock.held_pull = false;
+    mover_pull(&mock, 92u | (3u << 16u));
+    wait.polls_left = 3u;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+    assert(mock.wire.beats == 2u && mock.wire.keep[1] == (UINT64_C(1) << 28u) - 1u);
+
+    mock.refuse_pull = true;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+    wait.polls_left = 3u;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) ==
+           CYT_PROVIDER_STALE);
+    mock.refuse_pull = false;
+    mock.mover_tx_result = 0u;
+    wait.polls_left = 3u;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+}
+
+/* Oversize requests, unreachable buffers and rebinding. */
+static void test_mover_receive_edges(void) {
+    static mock_provider mock;
+    static uint8_t unmapped[832];
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata;
+    struct cyt_provider_wait wait = {.polls_left = 0u};
+    cyt_provider *provider;
+    size_t length = 0u;
+    uint32_t arms;
+
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES);
+    provider = open_provider(&mock, &identity);
+    load_request(&mock);
+    mock.rx_present = true;
+    memset(mover_buffer, 0xa5, sizeof(mover_buffer));
+    assert(cyt_provider_receive(provider, mover_buffer, 256u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_BUFFER_TOO_SMALL);
+    assert(length == 808u && mover_buffer[0] == 0xa5 && mock.rx_present);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(length == 808u && !mock.rx_present);
+
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    arms = mock.mover_arms;
+    assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    assert(mock.mover_arms == arms + 1u);
+    mock.mover_armed = false;
+    assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
+
+    unmapped_buffer = unmapped;
+    load_request(&mock);
+    mock.rx_data_reads = 0u;
+    assert(cyt_provider_receive(provider, unmapped, sizeof(unmapped), &length, &metadata,
+                                &wait) == CYT_PROVIDER_OK);
+    assert(length == 808u && mock.rx_data_reads != 0u);
+    unmapped_buffer = NULL;
+}
+
 int main(void) {
     test_default_capacity();
     test_negotiated_two_by_four();
     test_incoherent_shape_rejected_before_publication();
     test_tx_defaults_match_full_writes();
     test_rx_occupancy_matches_full_reads();
+    test_mover_receive_matches_register_path();
+    test_mover_send_matches_register_path();
+    test_mover_send_completion();
+    test_mover_receive_edges();
     puts("firmware_provider_test: PASS");
     return 0;
 }

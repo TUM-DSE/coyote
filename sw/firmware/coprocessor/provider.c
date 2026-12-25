@@ -9,9 +9,22 @@ struct cyt_provider {
     bool opened;
     bool tx_defaults;
     bool rx_nonzero_beats;
+    /* Packet mover: bus alignment, programmed buffer addresses, an armed receive and
+     * a pull whose completion has not been read. */
+    bool mover;
+    uint32_t mover_alignment;
+    uint32_t mover_rx_address;
+    uint32_t mover_rx_capacity;
+    uint32_t mover_tx_address;
+    bool mover_rx_armed;
+    bool mover_tx_outstanding;
 };
 
 static struct cyt_provider singleton;
+static volatile uint32_t mover_descriptor[CYT_MOVER_DESCRIPTOR_BYTES / 4u]
+    __attribute__((aligned(64)));
+static volatile uint32_t mover_completion[CYT_MOVER_COMPLETION_BYTES / 4u]
+    __attribute__((aligned(16)));
 static struct cyt_provider_transport installed_transport;
 static bool transport_installed;
 
@@ -31,6 +44,20 @@ static bool read32(cyt_provider *provider, uint16_t offset, uint32_t *value) {
 
 static bool write32(cyt_provider *provider, uint16_t offset, uint32_t value) {
     return provider->transport.write32(provider->transport.context, offset, value);
+}
+
+static void memory_barrier(cyt_provider *provider) {
+    provider->transport.memory_barrier(provider->transport.context);
+}
+
+/* The provider's bus address of a mover buffer, or 0 if the mover cannot use it. */
+static uint32_t mover_address(cyt_provider *provider, const volatile void *local, size_t bytes) {
+    uint32_t address;
+    if (!provider->mover) {
+        return 0u;
+    }
+    address = provider->transport.bus_address(provider->transport.context, local, bytes);
+    return (address & (provider->mover_alignment - 1u)) == 0u ? address : 0u;
 }
 
 static enum cyt_provider_result wait_again(struct cyt_provider_wait *wait) {
@@ -195,6 +222,33 @@ enum cyt_provider_result cyt_provider_open(
                             (features & CYT_PROVIDER_FEATURE_TX_DEFAULTS) != 0u;
     singleton.rx_nonzero_beats = (features & CYT_PROVIDER_FEATURE_PRESENT) != 0u &&
                                  (features & CYT_PROVIDER_FEATURE_RX_NONZERO_BEATS) != 0u;
+    singleton.mover = false;
+    singleton.mover_rx_address = 0u;
+    singleton.mover_rx_capacity = 0u;
+    singleton.mover_tx_address = 0u;
+    singleton.mover_rx_armed = false;
+    singleton.mover_tx_outstanding = false;
+    if ((features & CYT_PROVIDER_FEATURE_PRESENT) != 0u &&
+        (features & CYT_PROVIDER_FEATURE_MOVER) != 0u &&
+        singleton.transport.bus_address != (void *)0 &&
+        singleton.transport.memory_barrier != (void *)0) {
+        uint32_t mover_status;
+        uint32_t descriptor;
+        uint32_t completion;
+        if (!read32(&singleton, CYT_REG_MOVER_STATUS, &mover_status)) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        singleton.mover_alignment = UINT32_C(1) << ((mover_status >> 8u) & 0xfu);
+        singleton.mover = true;
+        descriptor = mover_address(&singleton, mover_descriptor, sizeof(mover_descriptor));
+        completion = mover_address(&singleton, mover_completion, sizeof(mover_completion));
+        singleton.mover = descriptor != 0u && completion != 0u;
+        if (singleton.mover &&
+            (!write32(&singleton, CYT_REG_MOVER_RX_DESCRIPTOR, descriptor) ||
+             !write32(&singleton, CYT_REG_MOVER_TX_COMPLETION, completion))) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+    }
     singleton.opened = true;
     identity->protocol_version = version;
     identity->stream_abi = 1u;
@@ -237,6 +291,9 @@ enum cyt_provider_result cyt_provider_refresh_binding(cyt_provider *provider) {
         return CYT_PROVIDER_STALE;
     }
     provider->binding_generation = generation;
+    /* A new binding cancels the mover's arm and any unpublished pull. */
+    provider->mover_rx_armed = false;
+    provider->mover_tx_outstanding = false;
     return CYT_PROVIDER_OK;
 }
 
@@ -268,6 +325,80 @@ static bool beat_occupied(uint32_t occupied_low, uint32_t occupied_high, size_t 
                       : ((occupied_high >> (beat - 32u)) & 1u) != 0u;
 }
 
+/* Receive through the mover: arm once, then wait for the descriptor token in local
+ * memory. The mover has popped the packet when the token is visible. */
+static enum cyt_provider_result mover_receive(
+    cyt_provider *provider,
+    uint32_t address,
+    size_t capacity,
+    size_t *length,
+    struct cyt_provider_packet_metadata *metadata,
+    struct cyt_provider_wait *wait) {
+    const volatile uint8_t *attributes = (const volatile uint8_t *)&mover_descriptor[4];
+    enum cyt_provider_result result;
+    uint32_t info;
+    uint32_t beats;
+    uint32_t bytes;
+    size_t beat;
+
+    if (!provider->mover_rx_armed) {
+        const bool configure = address != provider->mover_rx_address ||
+                               capacity != provider->mover_rx_capacity;
+        result = require_session(provider);
+        if (result != CYT_PROVIDER_OK) {
+            return result;
+        }
+        if (configure &&
+            (!write32(provider, CYT_REG_MOVER_RX_ADDRESS, address) ||
+             !write32(provider, CYT_REG_MOVER_RX_CAPACITY, (uint32_t)capacity))) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        mover_descriptor[0] = 0u;
+        memory_barrier(provider);
+        if (!write32(provider, CYT_REG_MOVER_RX_ARM, 1u)) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        if (configure) {
+            result = read_last_result(provider);
+            if (result != CYT_PROVIDER_OK) {
+                return result;
+            }
+            provider->mover_rx_address = address;
+            provider->mover_rx_capacity = (uint32_t)capacity;
+        }
+        provider->mover_rx_armed = true;
+    }
+    while (mover_descriptor[0] == 0u) {
+        result = wait_again(wait);
+        if (result != CYT_PROVIDER_OK) {
+            return result;
+        }
+    }
+    memory_barrier(provider);
+    provider->mover_rx_armed = false;
+    info = mover_descriptor[1];
+    bytes = info & UINT32_C(0x1fff);
+    beats = (info >> 16u) & UINT32_C(0x7f);
+    if (mover_descriptor[2] != provider->binding_generation || beats == 0u ||
+        beats > provider->maximum_packet_beats || bytes == 0u || bytes > beats * 64u ||
+        bytes <= (beats - 1u) * 64u) {
+        return CYT_PROVIDER_PROTOCOL_ERROR;
+    }
+    *length = bytes;
+    metadata->beat_count = beats;
+    if ((info & CYT_MOVER_RX_TOO_LARGE) != 0u) {
+        return CYT_PROVIDER_BUFFER_TOO_SMALL;
+    }
+    for (beat = 0u; beat < beats; ++beat) {
+        const uint8_t attribute = attributes[beat];
+        metadata->beat_id[beat] = (uint8_t)(attribute & 0x3fu);
+        if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
+            return CYT_PROVIDER_PROTOCOL_ERROR;
+        }
+    }
+    return CYT_PROVIDER_OK;
+}
+
 enum cyt_provider_result cyt_provider_receive(
     cyt_provider *provider,
     void *buffer,
@@ -291,6 +422,14 @@ enum cyt_provider_result cyt_provider_receive(
 
     if (buffer == (void *)0 || length == (void *)0 || metadata == (void *)0) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    if (provider != (void *)0 && provider->opened && provider->mover) {
+        const size_t mover_capacity = capacity < provider->maximum_packet_beats * 64u ?
+            capacity : provider->maximum_packet_beats * 64u;
+        const uint32_t address = mover_address(provider, buffer, mover_capacity);
+        if (address != 0u && mover_capacity != 0u) {
+            return mover_receive(provider, address, mover_capacity, length, metadata, wait);
+        }
     }
     result = require_session(provider);
     if (result != CYT_PROVIDER_OK) {
@@ -367,6 +506,59 @@ enum cyt_provider_result cyt_provider_receive(
     return read_last_result(provider);
 }
 
+/* Wait for the completion of the previous pull. On a missing completion the mover
+ * status tells a refused doorbell from one still in progress. */
+static enum cyt_provider_result mover_complete(cyt_provider *provider,
+                                               struct cyt_provider_wait *wait) {
+    enum cyt_provider_result result;
+    uint32_t completion;
+    while (((completion = mover_completion[0]) & CYT_MOVER_TX_DONE) == 0u) {
+        uint32_t status;
+        result = wait_again(wait);
+        if (result == CYT_PROVIDER_OK) {
+            continue;
+        }
+        if (!read32(provider, CYT_REG_MOVER_STATUS, &status)) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        if ((status & CYT_MOVER_TX_BUSY) == 0u && (status >> 24u) != CYT_COMMAND_OK) {
+            provider->mover_tx_outstanding = false;
+            return command_result(status >> 24u);
+        }
+        return result;
+    }
+    provider->mover_tx_outstanding = false;
+    return command_result(completion);
+}
+
+/* Send through the mover: the pull reads the buffer after the doorbell. The send
+ * returns once the doorbell is posted, so the buffer must not change until the next
+ * send or receive returns; the result of the pull is returned by the next send. */
+static enum cyt_provider_result mover_send(cyt_provider *provider, uint32_t address,
+                                           size_t length, uint8_t id,
+                                           struct cyt_provider_wait *wait) {
+    enum cyt_provider_result result;
+    if (provider->mover_tx_outstanding) {
+        result = mover_complete(provider, wait);
+        if (result != CYT_PROVIDER_OK) {
+            return result;
+        }
+    }
+    if (address != provider->mover_tx_address) {
+        if (!write32(provider, CYT_REG_MOVER_TX_ADDRESS, address)) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        provider->mover_tx_address = address;
+    }
+    mover_completion[0] = 0u;
+    memory_barrier(provider);
+    if (!write32(provider, CYT_REG_MOVER_TX_PULL, (uint32_t)length | ((uint32_t)id << 16u))) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    provider->mover_tx_outstanding = true;
+    return CYT_PROVIDER_OK;
+}
+
 static bool uniform_beat_ids(const struct cyt_provider_packet_metadata *metadata,
                              size_t beats) {
     size_t beat;
@@ -398,6 +590,13 @@ enum cyt_provider_result cyt_provider_send(
     if (buffer == (const void *)0 || metadata == (const void *)0 || length == 0u ||
         length > CYT_PROVIDER_MAX_PACKET_BYTES || metadata->beat_count != beats) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    if (provider != (void *)0 && provider->opened && provider->mover &&
+        beats <= provider->maximum_packet_beats && uniform_beat_ids(metadata, beats)) {
+        const uint32_t address = mover_address(provider, buffer, length);
+        if (address != 0u) {
+            return mover_send(provider, address, length, metadata->beat_id[0], wait);
+        }
     }
     result = require_session(provider);
     if (result != CYT_PROVIDER_OK) {
