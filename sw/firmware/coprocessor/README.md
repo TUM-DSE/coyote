@@ -4,6 +4,8 @@ This freestanding C API is the processor-side contract for Coyote logical co-pro
 
 `provider.c` is transport independent. `provider_transport_r5.c` supplies the initial polling transport at the Coyote-owned V80 R5 provider window. Consumer firmware supplies its service loop, startup code, linker script, and immutable runtime identity.
 
+With the packet mover, `cyt_provider_send` returns once the pull is requested and the mover reads the buffer later. The buffer must not change until `cyt_provider_send_complete` returns (or the next send or receive returns); `cyt_provider_send_complete` also returns the pull's result.
+
 ## Reads across a transport-epoch step (R5, opt-in)
 
 The provider fails a read closed with AXI SLVERR when its transport epoch steps between the read's address and data phases. A host bind or rebind, a deselect, a provider abort and a management recover step the epoch. Provider register reads have no side effects, so such a read can simply be repeated. A transport reports the failure through the optional `read_error` hook of `struct cyt_provider_transport`: `CYT_PROVIDER_SLVERR` for an epoch step, `CYT_PROVIDER_BUS_ERROR` otherwise. The library then repeats the read once in the new epoch and returns `CYT_PROVIDER_SLVERR` if it fails again. Without the hook every failed read remains `CYT_PROVIDER_BUS_ERROR`.

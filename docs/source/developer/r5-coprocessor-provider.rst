@@ -150,7 +150,8 @@ aligned to 16 bytes.
 The firmware library uses the mover when the feature is present and the
 transport can translate buffer addresses (``bus_address``). Its send then
 returns once the doorbell is posted and reports the pull's result with the next
-send; the buffer must not change before the next send or receive returns.
+send; the buffer must not change before ``cyt_provider_send_complete`` or the next
+send or receive returns.
 
 Build flow
 ----------
