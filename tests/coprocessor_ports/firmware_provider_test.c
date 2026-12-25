@@ -73,6 +73,10 @@ typedef struct {
     bool hold_pull;
     bool held_pull;
     bool refuse_pull;
+
+    /* A nonzero fault code clears STATUS.HEALTHY, as in the provider RTL. */
+    uint32_t fault_code;
+    uint32_t fault_reads;
 } mock_provider;
 
 /* Bus addresses for host memory: a mapping keeps the 4 KB page offset, so the
@@ -203,7 +207,11 @@ static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
         *value = mock->features;
         return true;
     case CYT_REG_STATUS:
-        *value = MOCK_STATUS;
+        *value = mock->fault_code != 0u ? MOCK_STATUS & ~CYT_STATUS_HEALTHY : MOCK_STATUS;
+        return true;
+    case CYT_REG_FAULT:
+        ++mock->fault_reads;
+        *value = mock->fault_code;
         return true;
     case CYT_REG_ACTIVE_GENERATION:
         *value = 7;
@@ -831,6 +839,31 @@ static void test_mover_receive_edges(void) {
     unmapped_buffer = NULL;
 }
 
+/* The fault code is read only when STATUS is not healthy: a healthy provider's code is
+ * zero. */
+static void test_status_reads_fault_only_when_unhealthy(void) {
+    mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_status status;
+    cyt_provider *provider;
+    uint32_t reads;
+
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
+    provider = open_provider(&mock, &identity);
+    reads = mock.reads;
+    memset(&status, 0xa5, sizeof(status));
+    assert(cyt_provider_read_status(provider, &status) == CYT_PROVIDER_OK);
+    assert(status.healthy && status.fault_code == 0u);
+    assert(mock.fault_reads == 0u && mock.reads - reads == 3u);
+
+    mock.fault_code = UINT32_C(0x00030001);
+    reads = mock.reads;
+    assert(cyt_provider_read_status(provider, &status) == CYT_PROVIDER_OK);
+    assert(!status.healthy && status.fault_code == UINT32_C(0x00030001));
+    assert(mock.fault_reads == 1u && mock.reads - reads == 4u);
+    puts("status: 3 reads when healthy, 4 with the fault code when not");
+}
+
 int main(void) {
     test_default_capacity();
     test_negotiated_two_by_four();
@@ -841,6 +874,7 @@ int main(void) {
     test_mover_send_matches_register_path();
     test_mover_send_completion();
     test_mover_receive_edges();
+    test_status_reads_fault_only_when_unhealthy();
     puts("firmware_provider_test: PASS");
     return 0;
 }

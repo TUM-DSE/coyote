@@ -307,10 +307,17 @@ enum cyt_provider_result cyt_provider_read_status(
     if (provider == (void *)0 || status == (void *)0 || !provider->opened ||
         !read32(provider, CYT_REG_STATUS, &raw) ||
         !read32(provider, CYT_REG_ENDPOINT_GENERATION, &status->endpoint_generation) ||
-        !read32(provider, CYT_REG_ACTIVE_GENERATION, &status->binding_generation) ||
-        !read32(provider, CYT_REG_FAULT, &status->fault_code)) {
+        !read32(provider, CYT_REG_ACTIVE_GENERATION, &status->binding_generation)) {
         return provider == (void *)0 || status == (void *)0 ? CYT_PROVIDER_INVALID_ARGUMENT
                                                             : CYT_PROVIDER_BUS_ERROR;
+    }
+    /* STATUS reports HEALTHY only while the fault code is zero (r5_packet_queue_provider.sv:
+     * provider_healthy = identity_valid && fault_code == 0), so a healthy provider's fault
+     * code is zero and is not read. */
+    if ((raw & CYT_STATUS_HEALTHY) != 0u) {
+        status->fault_code = 0u;
+    } else if (!read32(provider, CYT_REG_FAULT, &status->fault_code)) {
+        return CYT_PROVIDER_BUS_ERROR;
     }
     status->available = (raw & CYT_STATUS_AVAILABLE) != 0u;
     status->healthy = (raw & CYT_STATUS_HEALTHY) != 0u;
