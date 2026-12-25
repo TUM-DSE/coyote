@@ -40,7 +40,8 @@
  * TX pull: the source bytes are read into the transmit slot (zero past the end,
  * keep from the length, one stream ID, last on the final beat), committed, and the
  * completion word is written. A doorbell is accepted while that completion write
- * is still in flight.
+ * is still in flight. A short pull reads only the first tx_pull_data_bytes and
+ * writes the slot entries past them as zero beats, one per cycle.
  *
  * One job runs at a time and a pending pull starts before a push. A job whose
  * epoch changed drains its bursts without publishing (no token, pop or commit).
@@ -78,6 +79,7 @@ module r5_provider_mover #(
     input  logic [31:0] tx_pull_address,
     input  logic [31:0] tx_pull_completion,
     input  logic [12:0] tx_pull_bytes,
+    input  logic [12:0] tx_pull_data_bytes,
     input  logic [STREAM_ID_BITS-1:0] tx_pull_id,
     output logic        tx_pending,
     output logic        tx_busy,
@@ -139,8 +141,9 @@ module r5_provider_mover #(
     localparam logic [7:0] RESULT_AXI_SLVERR = 8'd14;
     localparam logic [7:0] RESULT_AXI_DECERR = 8'd15;
 
-    typedef enum logic [2:0] {
-        S_IDLE, S_RX_DATA, S_RX_BODY, S_RX_TOKEN, S_TX_READ, S_TX_SETTLE, S_TX_COMMIT, S_TX_DONE
+    typedef enum logic [3:0] {
+        S_IDLE, S_RX_DATA, S_RX_BODY, S_RX_TOKEN, S_TX_READ, S_TX_FILL, S_TX_SETTLE, S_TX_COMMIT,
+        S_TX_DONE
     } state_t;
 
     state_t state;
@@ -156,6 +159,7 @@ module r5_provider_mover #(
     logic [31:0] pull_address;
     logic [31:0] pull_completion;
     logic [12:0] pull_bytes;
+    logic [12:0] pull_data_bytes;
     logic [STREAM_ID_BITS-1:0] pull_id;
 
     logic [31:0] job_epoch;
@@ -184,6 +188,7 @@ module r5_provider_mover #(
     logic [JOB_BITS-1:0] ar_left;
     logic [JOB_BITS-1:0] r_index;
     logic [JOB_BITS-1:0] r_total;
+    logic [BEAT_BITS:0]  fill_entry;
 
     // Receive entries: entry_q holds the entry being sent; a fetched entry waits in
     // the packet memory's output register.
@@ -253,11 +258,11 @@ module r5_provider_mover #(
         rx_armed = armed && arm_epoch == epoch;
         tx_pending = pull_pending && pull_epoch == epoch;
         rx_busy = state == S_RX_DATA || state == S_RX_BODY || state == S_RX_TOKEN;
-        tx_busy = state == S_TX_READ || state == S_TX_SETTLE || state == S_TX_COMMIT ||
-                  state == S_TX_DONE;
+        tx_busy = state == S_TX_READ || state == S_TX_FILL || state == S_TX_SETTLE ||
+                  state == S_TX_COMMIT || state == S_TX_DONE;
         // A doorbell may queue once the running pull has committed.
-        tx_accept = !tx_pending && state != S_TX_READ && state != S_TX_SETTLE &&
-                    state != S_TX_COMMIT;
+        tx_accept = !tx_pending && state != S_TX_READ && state != S_TX_FILL &&
+                    state != S_TX_SETTLE && state != S_TX_COMMIT;
         start_pull = state == S_IDLE && tx_pending && tx_space;
         start_push = state == S_IDLE && !tx_pending && rx_armed && rx_ready;
 
@@ -336,7 +341,7 @@ module r5_provider_mover #(
         r_lane = LANE_BITS'(r_index);
         r_entry = BEAT_BITS'(r_index >> LANE_BITS);
         for (integer j = 0; j < BYTES; j = j + 1)
-            r_masked[j*8 +: 8] = (14'(r_index) * BYTES + j) < 14'(pull_bytes) ?
+            r_masked[j*8 +: 8] = (14'(r_index) * BYTES + j) < 14'(pull_data_bytes) ?
                                  m_axi_rdata[j*8 +: 8] : 8'd0;
         tx_write_enable = state == S_TX_READ && r_handshake;
         tx_write_beat = r_entry;
@@ -352,6 +357,18 @@ module r5_provider_mover #(
                 (64'd1 << tx_final_bytes) - 64'd1;
         end else begin
             tx_write_bytes[r_lane*BYTES +: BYTES] = '1;
+        end
+        // Short pull: the entries past the data are zero beats.
+        if (state == S_TX_FILL) begin
+            tx_write_enable = 1'b1;
+            tx_write_beat = BEAT_BITS'(fill_entry);
+            tx_write_bytes = '1;
+            tx_write_data = '0;
+            tx_write_data[ID_LSB +: STREAM_ID_BITS] = pull_id;
+            tx_write_data[LAST_BIT] = 7'(fill_entry) + 1'b1 == tx_beats;
+            tx_write_data[KEEP_LSB +: 64] =
+                7'(fill_entry) + 1'b1 != tx_beats || tx_final_bytes == 7'd64 ? '1 :
+                (64'd1 << tx_final_bytes) - 64'd1;
         end
         tx_commit = state == S_TX_COMMIT && job_error == 2'b00 && job_epoch == epoch;
         // The pop lands with the return to idle, so the next push sees the next head.
@@ -382,6 +399,7 @@ module r5_provider_mover #(
                 pull_address <= tx_pull_address;
                 pull_completion <= tx_pull_completion;
                 pull_bytes <= tx_pull_bytes;
+                pull_data_bytes <= tx_pull_data_bytes;
                 pull_id <= tx_pull_id;
             end
             if (state == S_IDLE && pull_pending && pull_epoch != epoch)
@@ -435,8 +453,8 @@ module r5_provider_mover #(
                         pull_pending <= 1'b0;
                         job_epoch <= pull_epoch;
                         ar_address <= pull_address;
-                        ar_left <= beats_for(pull_bytes);
-                        r_total <= beats_for(pull_bytes);
+                        ar_left <= beats_for(pull_data_bytes);
+                        r_total <= beats_for(pull_data_bytes);
                         r_index <= '0;
                         state <= S_TX_READ;
                     end else if (start_push) begin
@@ -497,7 +515,15 @@ module r5_provider_mover #(
                                        (job_epoch != epoch ? RESULT_ABORTED : RESULT_OK);
                     state <= S_IDLE;
                 end
-                S_TX_READ: if (ar_left == 0 && r_index == r_total) state <= S_TX_SETTLE;
+                S_TX_READ: if (ar_left == 0 && r_index == r_total) begin
+                    fill_entry <= (BEAT_BITS+1)'((r_total + JOB_BITS'(LANES - 1)) >> LANE_BITS);
+                    state <= (r_total + JOB_BITS'(LANES - 1)) >> LANE_BITS < JOB_BITS'(tx_beats) ?
+                             S_TX_FILL : S_TX_SETTLE;
+                end
+                S_TX_FILL: begin
+                    fill_entry <= fill_entry + 1'b1;
+                    if (7'(fill_entry) + 1'b1 == tx_beats) state <= S_TX_SETTLE;
+                end
                 // The last slot write is registered by the provider; publish after it lands.
                 S_TX_SETTLE: state <= S_TX_COMMIT;
                 S_TX_COMMIT: begin

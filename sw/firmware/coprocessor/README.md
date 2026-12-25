@@ -5,3 +5,5 @@ This freestanding C API is the processor-side contract for Coyote logical co-pro
 `provider.c` is transport independent. `provider_transport_r5.c` supplies the initial polling transport at the Coyote-owned V80 R5 provider window. Consumer firmware supplies its service loop, startup code, linker script, and immutable runtime identity.
 
 With the packet mover, `cyt_provider_send` returns once the pull is requested and the mover reads the buffer later. The buffer must not change until `cyt_provider_send_complete` returns (or the next send or receive returns); `cyt_provider_send_complete` also returns the pull's result.
+
+`cyt_provider_send_prefix` sends a packet whose bytes past a given length are zero. With the mover's short pull (feature bit 5) only the 64-byte beats that hold data are read and the provider sends zeros for the rest; without it, it is `cyt_provider_send`.
