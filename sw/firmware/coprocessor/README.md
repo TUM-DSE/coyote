@@ -22,3 +22,5 @@ On the Cortex-R5 the SLVERR arrives as a synchronous external data abort on the 
 - DFAR is in the 64 KiB provider window.
 
 In that case `cyt_provider_r5_load32` returns 0 in the interrupted mode. Any other abort reaches the fallback with `lr_abt`, `SPSR_abt`, `r0` and `r1` as on exception entry; `r2`, `r3` and `r12` are clobbered. `tests/coprocessor_ports/r5-epoch-resume-check.nix` checks this on a Unicorn Cortex-R5 model, and `firmware_provider_test.c` checks the library's repeat.
+
+Build options for the mover: `CYT_PROVIDER_MOVER_STATUS_POLL` waits for a push or a pull on the mover status register instead of polling local memory, so the core does not compete with the mover for the TCM while it waits. `CYT_PROVIDER_MOVER_TIMING` (measurement only) records the push and pull cycles in `cyt_provider_mover_timing` and makes the send wait for its pull.

@@ -29,6 +29,58 @@ static volatile uint32_t mover_descriptor[CYT_MOVER_DESCRIPTOR_BYTES / 4u]
     __attribute__((aligned(64)));
 static volatile uint32_t mover_completion[CYT_MOVER_COMPLETION_BYTES / 4u]
     __attribute__((aligned(16)));
+
+#if defined(CYT_PROVIDER_MOVER_TIMING)
+/* Measurement builds only: PMU cycles of the mover's push (request queued in the
+ * provider to its descriptor token in local memory) and pull (doorbell to completion
+ * word), for the debugger (symbol cyt_provider_mover_timing). The send waits for its
+ * pull, and both waits poll local memory every few tens of cycles. */
+struct cyt_provider_mover_timing {
+    uint32_t magic;
+    uint32_t pushes;
+    uint32_t push_last;
+    uint32_t push_max;
+    uint64_t push_sum;
+    uint32_t pulls;
+    uint32_t pull_last;
+    uint32_t pull_max;
+    uint32_t reserved;
+    uint64_t pull_sum;
+};
+__attribute__((used)) volatile struct cyt_provider_mover_timing cyt_provider_mover_timing = {
+    .magic = UINT32_C(0x4d564552)};
+
+static inline uint32_t timing_cycles(void) {
+    uint32_t value;
+    __asm__ volatile("mrc p15, 0, %0, c9, c13, 0" : "=r"(value));
+    return value;
+}
+
+/* Spins without touching memory, so the mover's TCM accesses are not delayed. */
+static inline void timing_pause(void) {
+    uint32_t count = 16u;
+    __asm__ volatile("1: subs %0, %0, #1\n bne 1b" : "+r"(count));
+}
+
+static void timing_record(uint32_t start, bool pull) {
+    const uint32_t cycles = timing_cycles() - start;
+    if (pull) {
+        cyt_provider_mover_timing.pulls += 1u;
+        cyt_provider_mover_timing.pull_last = cycles;
+        cyt_provider_mover_timing.pull_sum += cycles;
+        if (cycles > cyt_provider_mover_timing.pull_max) {
+            cyt_provider_mover_timing.pull_max = cycles;
+        }
+    } else {
+        cyt_provider_mover_timing.pushes += 1u;
+        cyt_provider_mover_timing.push_last = cycles;
+        cyt_provider_mover_timing.push_sum += cycles;
+        if (cycles > cyt_provider_mover_timing.push_max) {
+            cyt_provider_mover_timing.push_max = cycles;
+        }
+    }
+}
+#endif
 static struct cyt_provider_transport installed_transport;
 static bool transport_installed;
 
@@ -443,6 +495,41 @@ static enum cyt_provider_result mover_receive(
         }
         provider->mover_rx_armed = true;
     }
+#if defined(CYT_PROVIDER_MOVER_TIMING)
+    if (mover_descriptor[0] == 0u) {
+        uint32_t rx_status;
+        if (!read32(provider, CYT_REG_RX_STATUS, &rx_status)) {
+            return bus_failure(provider);
+        }
+        if ((rx_status & CYT_RX_EMPTY) == 0u) {
+            const uint32_t start = timing_cycles();
+            uint32_t spins;
+            for (spins = 0u; spins < UINT32_C(1) << 16 && mover_descriptor[0] == 0u; ++spins) {
+                timing_pause();
+            }
+            if (mover_descriptor[0] != 0u) {
+                timing_record(start, false);
+            }
+        }
+    }
+#endif
+#if defined(CYT_PROVIDER_MOVER_STATUS_POLL)
+    /* Wait on the mover status, a provider read, instead of local memory: the core
+     * then leaves the TCM to the mover until the push has finished. */
+    while (mover_descriptor[0] == 0u) {
+        uint32_t status;
+        if (!read32(provider, CYT_REG_MOVER_STATUS, &status)) {
+            return bus_failure(provider);
+        }
+        if ((status & UINT32_C(3)) == 0u) {
+            break;
+        }
+        result = wait_again(wait);
+        if (result != CYT_PROVIDER_OK) {
+            return result;
+        }
+    }
+#endif
     while (mover_descriptor[0] == 0u) {
         result = wait_again(wait);
         if (result != CYT_PROVIDER_OK) {
@@ -598,6 +685,25 @@ static enum cyt_provider_result mover_complete(cyt_provider *provider,
                                                struct cyt_provider_wait *wait) {
     enum cyt_provider_result result;
     uint32_t completion;
+#if defined(CYT_PROVIDER_MOVER_STATUS_POLL)
+    /* As the receive: wait on the mover status until the pull is no longer pending or
+     * busy, then read the completion word once. */
+    if ((mover_completion[0] & CYT_MOVER_TX_DONE) == 0u) {
+        for (;;) {
+            uint32_t status;
+            if (!read32(provider, CYT_REG_MOVER_STATUS, &status)) {
+                return bus_failure(provider);
+            }
+            if ((status & CYT_MOVER_TX_BUSY) == 0u) {
+                break;
+            }
+            result = wait_again(wait);
+            if (result != CYT_PROVIDER_OK) {
+                return result;
+            }
+        }
+    }
+#endif
     while (((completion = mover_completion[0]) & CYT_MOVER_TX_DONE) == 0u) {
         uint32_t status;
         result = wait_again(wait);
@@ -643,6 +749,19 @@ static enum cyt_provider_result mover_send(cyt_provider *provider, uint32_t addr
         return bus_failure(provider);
     }
     provider->mover_tx_outstanding = true;
+#if defined(CYT_PROVIDER_MOVER_TIMING)
+    {
+        const uint32_t start = timing_cycles();
+        uint32_t spins;
+        for (spins = 0u; spins < UINT32_C(1) << 16 &&
+                         (mover_completion[0] & CYT_MOVER_TX_DONE) == 0u; ++spins) {
+            timing_pause();
+        }
+        if ((mover_completion[0] & CYT_MOVER_TX_DONE) != 0u) {
+            timing_record(start, true);
+        }
+    }
+#endif
     return CYT_PROVIDER_OK;
 }
 
