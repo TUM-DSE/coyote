@@ -331,7 +331,7 @@ static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
 static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
                             uint8_t transmit_depth, uint8_t stream_max_beats,
                             uint8_t queue_max_beats, uint32_t features) {
-    struct cyt_provider_transport transport;
+    struct cyt_provider_transport transport = {0};
     memset(mock, 0, sizeof(*mock));
     mock->stream_shape = (UINT32_C(6) << 24u) |
                          (uint32_t)stream_max_beats << 16u |
@@ -436,10 +436,9 @@ static void fill_response(uint8_t *packet) {
             continue;
         }
         value = (uint32_t)(beat << 24u) | (uint32_t)(word << 8u) | UINT32_C(0xc0de);
-        packet[offset] = (uint8_t)value;
-        packet[offset + 1u] = (uint8_t)(value >> 8u);
-        packet[offset + 2u] = (uint8_t)(value >> 16u);
-        packet[offset + 3u] = (uint8_t)(value >> 24u);
+        for (size_t lane = 0u; lane < 4u && offset + lane < RESPONSE_BYTES; ++lane) {
+            packet[offset + lane] = (uint8_t)(value >> (lane * 8u));
+        }
     }
 }
 
