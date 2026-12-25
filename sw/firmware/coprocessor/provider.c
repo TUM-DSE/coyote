@@ -18,6 +18,11 @@ struct cyt_provider {
     uint32_t mover_tx_address;
     bool mover_rx_armed;
     bool mover_tx_outstanding;
+    /* Mover receive summary (feature bit 3): whether the provider writes it, and that of the
+     * last packet received. */
+    bool mover_rx_summary;
+    bool rx_summary_valid;
+    uint32_t rx_summary_beats;
     enum cyt_provider_result bus_error; /* the last failed transport access */
 };
 
@@ -254,6 +259,8 @@ enum cyt_provider_result cyt_provider_open(
     singleton.rx_nonzero_beats = (features & CYT_PROVIDER_FEATURE_PRESENT) != 0u &&
                                  (features & CYT_PROVIDER_FEATURE_RX_NONZERO_BEATS) != 0u;
     singleton.mover = false;
+    singleton.mover_rx_summary = false;
+    singleton.rx_summary_valid = false;
     singleton.mover_rx_address = 0u;
     singleton.mover_rx_capacity = 0u;
     singleton.mover_tx_address = 0u;
@@ -274,6 +281,8 @@ enum cyt_provider_result cyt_provider_open(
         descriptor = mover_address(&singleton, mover_descriptor, sizeof(mover_descriptor));
         completion = mover_address(&singleton, mover_completion, sizeof(mover_completion));
         singleton.mover = descriptor != 0u && completion != 0u;
+        singleton.mover_rx_summary =
+            singleton.mover && (features & CYT_PROVIDER_FEATURE_MOVER_RX_SUMMARY) != 0u;
         if (singleton.mover &&
             (!write32(&singleton, CYT_REG_MOVER_RX_DESCRIPTOR, descriptor) ||
              !write32(&singleton, CYT_REG_MOVER_TX_COMPLETION, completion))) {
@@ -464,6 +473,10 @@ static enum cyt_provider_result mover_receive(
     if ((info & CYT_MOVER_RX_TOO_LARGE) != 0u) {
         return CYT_PROVIDER_BUFFER_TOO_SMALL;
     }
+    if (provider->mover_rx_summary) {
+        provider->rx_summary_beats = mover_descriptor[3];
+        provider->rx_summary_valid = true;
+    }
     /* Attribute bytes are ID | last << 6, four per word; only the final beat has last. */
     final = (beats - 1u) / 4u;
     for (word = 0u; word < final; ++word) {
@@ -508,6 +521,9 @@ enum cyt_provider_result cyt_provider_receive(
 
     if (buffer == (void *)0 || length == (void *)0 || metadata == (void *)0) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
+    }
+    if (provider != (void *)0) {
+        provider->rx_summary_valid = false;
     }
     if (provider != (void *)0 && provider->opened && provider->mover) {
         const size_t mover_capacity = capacity < provider->maximum_packet_beats * 64u ?
@@ -898,4 +914,13 @@ enum cyt_provider_result cyt_provider_report_fault(
     return write32(provider, CYT_REG_FIRMWARE_STATE, value)
                ? CYT_PROVIDER_OK
                : bus_failure(provider);
+}
+
+bool cyt_provider_rx_nonzero_beats(const cyt_provider *provider, uint32_t *nonzero_beats) {
+    if (provider == (const void *)0 || nonzero_beats == (void *)0 ||
+        !provider->rx_summary_valid) {
+        return false;
+    }
+    *nonzero_beats = provider->rx_summary_beats;
+    return true;
 }

@@ -88,6 +88,14 @@ enum cyt_provider_result cyt_provider_read_binding_status(
     cyt_provider *provider,
     struct cyt_provider_status *status);
 
+/* After a successful cyt_provider_receive through the packet mover with the receive
+ * summary (provider feature bit 3): true, with bit b (b < 32) of *nonzero_beats set
+ * exactly when a byte of beat b of the received packet is nonzero. A clear bit means
+ * those 64 bytes (or the rest of the packet, in the final beat) of the buffer are zero
+ * as the provider wrote them; beats at or past 32 are not summarized. False when the
+ * last receive carried no summary. */
+bool cyt_provider_rx_nonzero_beats(const cyt_provider *provider, uint32_t *nonzero_beats);
+
 enum cyt_provider_result cyt_provider_receive(
     cyt_provider *provider,
     void *buffer,

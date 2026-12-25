@@ -165,6 +165,16 @@ static void mover_push(mock_provider *mock) {
         for (beat = 0u; beat < mock->rx_beats; ++beat) {
             descriptor[16u + beat] = (uint8_t)(mock->rx_id[beat] | (mock->rx_last[beat] << 6u));
         }
+        if ((mock->features & CYT_PROVIDER_FEATURE_MOVER_RX_SUMMARY) != 0u) {
+            /* As the mover: bit b for a nonzero byte of beat b below the packet length. */
+            uint32_t summary = 0u;
+            for (offset = 0u; offset < mock->rx_bytes && offset < 32u * 64u; ++offset) {
+                if (buffer[offset] != 0u) {
+                    summary |= UINT32_C(1) << (offset / 64u);
+                }
+            }
+            store_le32(descriptor + 12u, summary);
+        }
         mock->rx_present = false;
     }
     store_le32(descriptor, ++mock->rx_token);
@@ -958,8 +968,58 @@ static void test_failed_read_without_hook_is_bus_error(void) {
     assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
 }
 
+/* The mover receive summary reaches the caller only with the feature, only for the
+ * packet just received. */
+static void test_mover_receive_summary(void) {
+    static mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata;
+    struct cyt_provider_wait wait = {.polls_left = 0u};
+    cyt_provider *provider;
+    size_t length;
+    uint32_t summary;
+    uint32_t expected = 0u;
+    size_t offset;
+
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES);
+    provider = open_provider(&mock, &identity);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    load_request(&mock);
+    mock.rx_present = true;
+    mover_push(&mock);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(!cyt_provider_rx_nonzero_beats(provider, &summary));
+
+    initialize_mock(&mock, 4, 4, 64, 64,
+                    MOVER_FEATURES | CYT_PROVIDER_FEATURE_MOVER_RX_SUMMARY);
+    provider = open_provider(&mock, &identity);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    assert(!cyt_provider_rx_nonzero_beats(provider, &summary));
+    load_request(&mock);
+    mock.rx_present = true;
+    mover_push(&mock);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    for (offset = 0u; offset < length; ++offset) {
+        if (mover_buffer[offset] != 0u) {
+            expected |= UINT32_C(1) << (offset / 64u);
+        }
+    }
+    assert(cyt_provider_rx_nonzero_beats(provider, &summary) && summary == expected);
+    assert(expected != 0u && expected != (UINT32_C(1) << 13u) - 1u);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    assert(!cyt_provider_rx_nonzero_beats(provider, &summary));
+    printf("mover receive summary: %08x for the request, none without the feature\n",
+           (unsigned)expected);
+}
+
 int main(void) {
     test_default_capacity();
+    test_mover_receive_summary();
     test_epoch_slverr_read_is_repeated();
     test_failed_read_without_hook_is_bus_error();
     test_negotiated_two_by_four();
