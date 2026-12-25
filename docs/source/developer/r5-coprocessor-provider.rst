@@ -110,6 +110,15 @@ validate CIPS, address ranges, interface widths, clock associations and
 frequencies, supported CDC IP, generated source inventory, and block-design
 DRCs without implementing hardware.
 
+The firmware library copies packet data, keep and attribute words as blocks when
+the transport supplies ``read_blocks``/``write_blocks``. The R5 transport selects
+them with ``CYT_PROVIDER_R5_BLOCKS``: ``0`` one access per word (default), ``1``
+LDM/STM bursts of eight words, ``2`` LPD DMA channels 0 to 3 between TCM (global
+address ``0xffe00000`` plus the local address) or OCM and the provider window. The
+provider is a 32-bit AXI4-Lite slave, so the static interconnect splits every
+burst into single-word accesses. A burst removes the per-word round trip between
+the R5 and the PL, not the provider access itself.
+
 The provider source includes device-free executable models, full-width
 Verilator queue/AXI tests, strict render checks, and a freestanding polling
 firmware library/fixture in the local coyote-cpu project. Vivado project

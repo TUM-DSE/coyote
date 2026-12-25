@@ -89,7 +89,7 @@ static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
 static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
                             uint8_t transmit_depth, uint8_t stream_max_beats,
                             uint8_t queue_max_beats) {
-    struct cyt_provider_transport transport;
+    struct cyt_provider_transport transport = {0};
     memset(mock, 0, sizeof(*mock));
     mock->stream_shape = (UINT32_C(6) << 24u) |
                          (uint32_t)stream_max_beats << 16u |

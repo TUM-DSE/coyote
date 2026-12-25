@@ -31,6 +31,15 @@ static bool write32(cyt_provider *provider, uint16_t offset, uint32_t value) {
     return provider->transport.write32(provider->transport.context, offset, value);
 }
 
+/* Block copies apply to 4-byte aligned packet buffers on a transport that has them. */
+static bool block_reads(const cyt_provider *provider, const void *buffer) {
+    return provider->transport.read_blocks != (void *)0 && ((uintptr_t)buffer & 3u) == 0u;
+}
+
+static bool block_writes(const cyt_provider *provider, const void *buffer) {
+    return provider->transport.write_blocks != (void *)0 && ((uintptr_t)buffer & 3u) == 0u;
+}
+
 static enum cyt_provider_result wait_again(struct cyt_provider_wait *wait) {
     if (wait == (void *)0) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
@@ -309,26 +318,51 @@ enum cyt_provider_result cyt_provider_receive(
     if (capacity < bytes) {
         return CYT_PROVIDER_BUFFER_TOO_SMALL;
     }
-    for (beat = 0u; beat < beats; ++beat) {
-        uint32_t attribute;
-        if (!read32(provider, (uint16_t)(CYT_RX_ATTR_BASE + beat * 4u), &attribute)) {
+    if (block_reads(provider, output)) {
+        /* The RX data window holds the packet bytes contiguously from its base. */
+        uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
+        const struct cyt_provider_block blocks[2] = {
+            {CYT_RX_ATTR_BASE, (uint16_t)beats, attributes},
+            {CYT_RX_DATA_BASE, (uint16_t)(bytes / 4u), (uint32_t *)(void *)output},
+        };
+        if (!provider->transport.read_blocks(provider->transport.context, blocks, 2u)) {
             return CYT_PROVIDER_BUS_ERROR;
         }
-        metadata->beat_id[beat] = (uint8_t)(attribute & UINT32_C(0x3f));
-        if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
-            return CYT_PROVIDER_PROTOCOL_ERROR;
-        }
-        for (word = 0u; word < 16u; ++word) {
-            const size_t offset = beat * 64u + word * 4u;
+        if ((bytes & 3u) != 0u) {
             uint32_t value;
-            /* Words past the packet end carry no data; the RX data read has no side effect. */
-            if (offset >= bytes) {
-                continue;
-            }
-            if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
+            if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + (bytes & ~(uint32_t)3u)), &value)) {
                 return CYT_PROVIDER_BUS_ERROR;
             }
-            store_word_le(output + offset, bytes - offset < 4u ? bytes - offset : 4u, value);
+            store_word_le(output + (bytes & ~(uint32_t)3u), bytes & 3u, value);
+        }
+        for (beat = 0u; beat < beats; ++beat) {
+            metadata->beat_id[beat] = (uint8_t)(attributes[beat] & UINT32_C(0x3f));
+            if (((attributes[beat] >> 6u) & 1u) != (beat + 1u == beats)) {
+                return CYT_PROVIDER_PROTOCOL_ERROR;
+            }
+        }
+    } else {
+        for (beat = 0u; beat < beats; ++beat) {
+            uint32_t attribute;
+            if (!read32(provider, (uint16_t)(CYT_RX_ATTR_BASE + beat * 4u), &attribute)) {
+                return CYT_PROVIDER_BUS_ERROR;
+            }
+            metadata->beat_id[beat] = (uint8_t)(attribute & UINT32_C(0x3f));
+            if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
+                return CYT_PROVIDER_PROTOCOL_ERROR;
+            }
+            for (word = 0u; word < 16u; ++word) {
+                const size_t offset = beat * 64u + word * 4u;
+                uint32_t value;
+                /* Words past the packet end carry no data; the RX data read has no side effect. */
+                if (offset >= bytes) {
+                    continue;
+                }
+                if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
+                    return CYT_PROVIDER_BUS_ERROR;
+                }
+                store_word_le(output + offset, bytes - offset < 4u ? bytes - offset : 4u, value);
+            }
         }
     }
     if (!read32(provider, CYT_REG_ACTIVE_GENERATION, &generation_after) ||
@@ -339,6 +373,58 @@ enum cyt_provider_result cyt_provider_receive(
         return CYT_PROVIDER_BUS_ERROR;
     }
     return read_last_result(provider);
+}
+
+/* Stages a packet as at most four blocks: the full beats straight from the buffer, the
+ * zero-padded final partial beat, and the keep and attribute words. */
+static enum cyt_provider_result stage_blocks(
+    cyt_provider *provider,
+    const uint8_t *input,
+    size_t length,
+    size_t beats,
+    const struct cyt_provider_packet_metadata *metadata) {
+    uint32_t tail[16];
+    uint32_t keep[2u * CYT_PROVIDER_MAX_PACKET_BEATS];
+    uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
+    struct cyt_provider_block blocks[4];
+    const size_t full = length / 64u;
+    size_t count = 0u;
+    size_t beat;
+    size_t word;
+
+    for (beat = 0u; beat < beats; ++beat) {
+        const size_t remaining = length - beat * 64u;
+        const uint64_t mask = remaining >= 64u ? UINT64_MAX
+                                               : (UINT64_C(1) << remaining) - UINT64_C(1);
+        if (metadata->beat_id[beat] >= 64u) {
+            return CYT_PROVIDER_INVALID_ARGUMENT;
+        }
+        keep[2u * beat] = (uint32_t)mask;
+        keep[2u * beat + 1u] = (uint32_t)(mask >> 32u);
+        attributes[beat] = (uint32_t)metadata->beat_id[beat] |
+                           (beat + 1u == beats ? UINT32_C(1) << 6u : 0u);
+    }
+    if (full != 0u) {
+        blocks[count++] = (struct cyt_provider_block){
+            CYT_TX_DATA_BASE, (uint16_t)(full * 16u), (uint32_t *)(uintptr_t)input};
+    }
+    if (full != beats) {
+        for (word = 0u; word < 16u; ++word) {
+            const size_t offset = full * 64u + word * 4u;
+            const size_t available = offset < length ?
+                (length - offset < 4u ? length - offset : 4u) : 0u;
+            tail[word] = available == 0u ? 0u : load_word_le(input + offset, available);
+        }
+        blocks[count++] = (struct cyt_provider_block){
+            (uint16_t)(CYT_TX_DATA_BASE + full * 64u), 16u, tail};
+    }
+    blocks[count++] = (struct cyt_provider_block){
+        CYT_TX_KEEP_BASE, (uint16_t)(2u * beats), keep};
+    blocks[count++] = (struct cyt_provider_block){
+        CYT_TX_ATTR_BASE, (uint16_t)beats, attributes};
+    return provider->transport.write_blocks(provider->transport.context, blocks, count)
+               ? CYT_PROVIDER_OK
+               : CYT_PROVIDER_BUS_ERROR;
 }
 
 enum cyt_provider_result cyt_provider_send(
@@ -382,31 +468,41 @@ enum cyt_provider_result cyt_provider_send(
         !write32(provider, CYT_REG_TX_BEATS, (uint32_t)beats)) {
         return CYT_PROVIDER_BUS_ERROR;
     }
-    for (beat = 0u; beat < beats; ++beat) {
-        uint64_t keep;
-        const size_t remaining = length - beat * 64u;
-        const size_t valid = remaining < 64u ? remaining : 64u;
-        if (metadata->beat_id[beat] >= 64u) {
+    if (block_writes(provider, input)) {
+        result = stage_blocks(provider, input, length, beats, metadata);
+        if (result == CYT_PROVIDER_INVALID_ARGUMENT) {
             (void)write32(provider, CYT_REG_TX_CANCEL, token);
-            return CYT_PROVIDER_INVALID_ARGUMENT;
         }
-        for (word = 0u; word < 16u; ++word) {
-            const size_t offset = beat * 64u + word * 4u;
-            const size_t available = offset < length ?
-                (length - offset < 4u ? length - offset : 4u) : 0u;
-            const uint32_t value = available == 0u ? 0u : load_word_le(input + offset, available);
-            if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), value)) {
+        if (result != CYT_PROVIDER_OK) {
+            return result;
+        }
+    } else {
+        for (beat = 0u; beat < beats; ++beat) {
+            uint64_t keep;
+            const size_t remaining = length - beat * 64u;
+            const size_t valid = remaining < 64u ? remaining : 64u;
+            if (metadata->beat_id[beat] >= 64u) {
+                (void)write32(provider, CYT_REG_TX_CANCEL, token);
+                return CYT_PROVIDER_INVALID_ARGUMENT;
+            }
+            for (word = 0u; word < 16u; ++word) {
+                const size_t offset = beat * 64u + word * 4u;
+                const size_t available = offset < length ?
+                    (length - offset < 4u ? length - offset : 4u) : 0u;
+                const uint32_t value = available == 0u ? 0u : load_word_le(input + offset, available);
+                if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), value)) {
+                    return CYT_PROVIDER_BUS_ERROR;
+                }
+            }
+            keep = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - UINT64_C(1);
+            if (!write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u), (uint32_t)keep) ||
+                !write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u + 4u),
+                         (uint32_t)(keep >> 32u)) ||
+                !write32(provider, (uint16_t)(CYT_TX_ATTR_BASE + beat * 4u),
+                         (uint32_t)metadata->beat_id[beat] |
+                         (beat + 1u == beats ? UINT32_C(1) << 6u : 0u))) {
                 return CYT_PROVIDER_BUS_ERROR;
             }
-        }
-        keep = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - UINT64_C(1);
-        if (!write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u), (uint32_t)keep) ||
-            !write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u + 4u),
-                     (uint32_t)(keep >> 32u)) ||
-            !write32(provider, (uint16_t)(CYT_TX_ATTR_BASE + beat * 4u),
-                     (uint32_t)metadata->beat_id[beat] |
-                     (beat + 1u == beats ? UINT32_C(1) << 6u : 0u))) {
-            return CYT_PROVIDER_BUS_ERROR;
         }
     }
     if (!write32(provider, CYT_REG_TX_COMMIT, token)) {
