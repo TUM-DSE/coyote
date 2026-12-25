@@ -16,13 +16,15 @@
  * address and data phases, which a host bind does. The R5 takes that SLVERR as a synchronous data
  * abort; cyt_provider_r5_data_abort (provider_transport_r5_resume.S) resumes it at the load's
  * failure return, and the library repeats the read in the new epoch. */
-static enum cyt_provider_result r5_last_read_error = CYT_PROVIDER_BUS_ERROR;
+/* Set by a resumed load, cleared when reported. Zero-initialized (.bss): R5 images may
+ * forbid initialized writable data. */
+static bool r5_last_read_slverr;
 
 static bool r5_read32(void *context, uint16_t offset, uint32_t *value) {
     (void)context;
     __asm__ volatile("dsb sy" ::: "memory");
     if (cyt_provider_r5_load32(PROVIDER_BASE + offset, value) == 0u) {
-        r5_last_read_error = CYT_PROVIDER_SLVERR;
+        r5_last_read_slverr = true;
         return false;
     }
     __asm__ volatile("dmb sy" ::: "memory");
@@ -30,10 +32,10 @@ static bool r5_read32(void *context, uint16_t offset, uint32_t *value) {
 }
 
 static enum cyt_provider_result r5_read_error(void *context) {
-    enum cyt_provider_result error = r5_last_read_error;
+    const bool slverr = r5_last_read_slverr;
     (void)context;
-    r5_last_read_error = CYT_PROVIDER_BUS_ERROR;
-    return error;
+    r5_last_read_slverr = false;
+    return slverr ? CYT_PROVIDER_SLVERR : CYT_PROVIDER_BUS_ERROR;
 }
 #else
 static bool r5_read32(void *context, uint16_t offset, uint32_t *value) {
