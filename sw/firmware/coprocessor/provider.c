@@ -605,8 +605,10 @@ static size_t receive_blocks_of(const struct cyt_provider_receive *receive,
             (uint16_t)(CYT_RX_DATA_BASE + range.first * 4u), range.words,
             (uint32_t *)(void *)(receive->buffer + range.first * 4u)};
     }
+    /* An even word count: the attribute words past the last beat read as zero, so a DMA
+     * moves the block in whole 64-bit beats and no attribute word is a single access. */
     blocks[index++] = (struct cyt_provider_block){
-        CYT_RX_ATTR_BASE, (uint16_t)receive->beats,
+        CYT_RX_ATTR_BASE, (uint16_t)((receive->beats + 1u) & ~1u),
         (uint32_t *)(uintptr_t)receive->attributes};
     if (receive->head_pending) {
         /* RX_STATUS to RX_BEATS: whole 64-bit beats of readable registers. RX_BYTES shares

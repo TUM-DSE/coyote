@@ -344,7 +344,16 @@ static bool r5_read_blocks(void *context, const struct cyt_provider_block *block
 }
 
 /* Asynchronous reads: the channels of adma_blocks, started without waiting. Finish reads
- * the words the DMA does not move and then waits for every started channel. */
+ * the words the DMA does not move and then waits for every started channel.
+ * CYT_PROVIDER_R5_RECEIVE_ARLEN sets the read burst length minus one of these copies (15,
+ * as adma_blocks, by default); shorter bursts let other masters' accesses to the same
+ * interconnect pass between them. The channel attributes are restored at finish. */
+#ifndef CYT_PROVIDER_R5_RECEIVE_ARLEN
+#define CYT_PROVIDER_R5_RECEIVE_ARLEN 15
+#endif
+#define ADMA_RECEIVE_DATA_ATTR                                                       \
+    ((ADMA_DATA_ATTR_VALUE & ~(UINT32_C(0xf) << 14)) |                              \
+     ((uint32_t)CYT_PROVIDER_R5_RECEIVE_ARLEN << 14))
 static bool adma_read_started[ADMA_CHANNELS];
 
 static bool r5_start_read_blocks(void *context, const struct cyt_provider_block *blocks,
@@ -364,6 +373,9 @@ static bool r5_start_read_blocks(void *context, const struct cyt_provider_block 
         const uint32_t bytes = (uint32_t)(block->words & ~1u) * 4u;
         if (memory == 0u || bytes == 0u) {
             continue;
+        }
+        if (ADMA_RECEIVE_DATA_ATTR != ADMA_DATA_ATTR_VALUE) {
+            cyt_r5_bus_write32(adma_register(channel, ADMA_DATA_ATTR), ADMA_RECEIVE_DATA_ATTR);
         }
         adma_start(channel, PROVIDER_BASE + block->offset, memory, bytes);
         adma_read_started[channel] = true;
@@ -388,6 +400,9 @@ static bool r5_finish_read_blocks(void *context, const struct cyt_provider_block
     for (channel = 0u; channel < count; ++channel) {
         if (adma_read_started[channel] && !adma_wait(channel)) {
             ok = false;
+        }
+        if (adma_read_started[channel] && ADMA_RECEIVE_DATA_ATTR != ADMA_DATA_ATTR_VALUE) {
+            cyt_r5_bus_write32(adma_register(channel, ADMA_DATA_ATTR), ADMA_DATA_ATTR_VALUE);
         }
         adma_read_started[channel] = false;
     }

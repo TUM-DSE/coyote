@@ -252,7 +252,8 @@ void cyt_r5_bus_write32(uint32_t address, uint32_t value) {
     if (address == adma_register(channel, ADMA_CTRL2) && value == 1u) {
         uint32_t *regs = adma[channel];
         assert(regs[ADMA_CTRL0 / 4u] == 0u);
-        assert(regs[ADMA_DATA_ATTR / 4u] == ADMA_DATA_ATTR_VALUE);
+        assert(regs[ADMA_DATA_ATTR / 4u] == ADMA_DATA_ATTR_VALUE ||
+               regs[ADMA_DATA_ATTR / 4u] == ADMA_RECEIVE_DATA_ATTR);
         assert(regs[ADMA_SRC_WORD2 / 4u] == regs[ADMA_DST_WORD2 / 4u]);
         assert(!adma_pending[channel]);
         adma_pending[channel] = true;
@@ -687,9 +688,9 @@ int main(void) {
         assert(provider.window[CYT_REG_RX_POP / 4u] == 0u);
     }
     /* Partial receive: syndrome words 12-23 by registers; header (12 words), rest (178
-     * words) and 13 attribute words asynchronously, of which 12 attribute words by DMA. */
-    check_partial_receive(true, false, 12u + 178u + 12u);
-    check_partial_receive(true, true, 12u + 12u);
+     * words) and 13 attribute words asynchronously, read by DMA as 14 words. */
+    check_partial_receive(true, false, 12u + 178u + 14u);
+    check_partial_receive(true, true, 12u + 14u);
     check_partial_receive(false, false, 0u);
     check_partial_receive(false, true, 0u);
     check_receive_order_and_pop_results(true);
