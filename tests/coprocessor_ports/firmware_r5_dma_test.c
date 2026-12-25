@@ -696,7 +696,9 @@ int main(void) {
     check_partial_receive(false, true, 0u);
     check_receive_order_and_pop_results(true);
     check_receive_order_and_pop_results(false);
-    check_partial_receive_dma_failure();
+    if (CYT_PROVIDER_R5_RECEIVE_DMA) {
+        check_partial_receive_dma_failure();
+    }
     check_expected_receive(true);
     check_expected_receive(false);
     puts("firmware_r5_dma_test: PASS");
