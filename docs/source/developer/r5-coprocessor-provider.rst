@@ -109,6 +109,7 @@ features. Bit 31 marks the word as a feature word; an older provider returns
   reads as zero, so firmware may zero-fill it instead of reading it.
 
 * Bit 2, packet mover (``EN_V80_R5_PROVIDER_MOVER=1``, see below).
+* Bit 5, short pull (``EN_V80_R5_PROVIDER_MOVER_SHORT_PULL=1``, see below).
 
 * Bit 3, request summary (``EN_V80_R5_PROVIDER_MOVER_SUMMARY=1``, with the mover):
   word 3 of each receive descriptor (offset 12) is the pushed request's nonzero-beat
@@ -150,6 +151,11 @@ aligned to 16 bytes.
   slot, reads the bytes, fills keep, identity and ``last`` from the length,
   zeroes the bytes past the end, commits, and writes
   ``0x80000000 | token[15:0] << 8 | result`` to the completion word.
+* Short pull (``EN_V80_R5_PROVIDER_MOVER_SHORT_PULL=1``, feature bit 5): doorbell
+  bits 31:24 give the number of 64-byte beats to read (0: all, more than the packet
+  is ``BAD_LENGTH``). The mover reads only those beats and writes the remaining
+  slot entries as zero beats, one per cycle, so the packet keeps its length. Without
+  the option these bits must be zero.
 * A pull rung before an arm finishes before the push starts, so one buffer can
   serve both directions. An epoch change cancels the arm; a running transfer
   drains without publishing. Register staging and ``RX_POP`` answer ``BUSY``
@@ -159,7 +165,9 @@ The firmware library uses the mover when the feature is present and the
 transport can translate buffer addresses (``bus_address``). Its send then
 returns once the doorbell is posted and reports the pull's result with the next
 send; the buffer must not change before ``cyt_provider_send_complete`` or the next
-send or receive returns.
+send or receive returns. ``cyt_provider_send_prefix`` sends a packet whose bytes past a given length are
+zero: with the short pull it reads only the beats that hold data, otherwise it is
+``cyt_provider_send``.
 
 Build flow
 ----------

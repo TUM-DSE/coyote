@@ -78,6 +78,8 @@
 #define CYT_PROVIDER_FEATURE_MOVER (UINT32_C(1) << 2)
 /* With the mover: receive descriptor word 3 is the nonzero-beat summary of the request. */
 #define CYT_PROVIDER_FEATURE_MOVER_RX_SUMMARY (UINT32_C(1) << 3)
+/* TX_PULL[31:24]: the number of 64-byte beats to read (0: all); the rest are sent as zeros. */
+#define CYT_PROVIDER_FEATURE_MOVER_SHORT_PULL (UINT32_C(1) << 5)
 #define CYT_TX_DEFAULTS_ENABLE (UINT32_C(1) << 8)
 
 /* Packet mover. The RX descriptor holds the token (written last), the info word

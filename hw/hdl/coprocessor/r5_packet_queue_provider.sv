@@ -18,6 +18,9 @@ module r5_packet_queue_provider #(
     // With the mover: the RX descriptor carries the request's nonzero-beat summary
     // (feature bit 3; r5_provider_mover.sv RX_SUMMARY).
     parameter integer MOVER_RX_SUMMARY = 0,
+    // Short pull: TX_PULL[31:24] is the number of 64-byte beats to read (0: all); the
+    // mover sends the beats past them as zeros. Feature bit 5.
+    parameter integer MOVER_SHORT_PULL = 0,
     parameter logic [31:0] MOVER_WINDOW0_BASE = 32'hffe0_0000,
     parameter logic [31:0] MOVER_WINDOW0_BYTES = 32'h0004_0000,
     parameter logic [31:0] MOVER_WINDOW1_BASE = 32'hfffc_0000,
@@ -257,7 +260,8 @@ module r5_packet_queue_provider #(
     localparam logic [31:0] MOVER_DESCRIPTOR_BYTES = 32'd80;
     localparam logic [31:0] MOVER_COMPLETION_BYTES = 32'd16;
     localparam logic [31:0] MOVER_TX_PULL_WRITE_MASK =
-        32'h0000_1fff | (((32'd1 << STREAM_ID_BITS) - 32'd1) << 16);
+        32'h0000_1fff | (((32'd1 << STREAM_ID_BITS) - 32'd1) << 16) |
+        (MOVER_SHORT_PULL != 0 ? 32'hff00_0000 : 32'h0);
 
     localparam logic [15:0] RX_DATA_BASE = 16'h1000;
     localparam logic [15:0] RX_KEEP_BASE = 16'h2000;
@@ -931,7 +935,9 @@ module r5_packet_queue_provider #(
                     end else if (!mover_tx_accept || tx_stage_dirty || tx_commit_validation_active) begin
                         write_result = RESULT_BUSY;
                     end else if (held_wdata[12:0] == 0 ||
-                                 held_wdata[12:0] > MAX_PACKET_BEATS * 64) begin
+                                 held_wdata[12:0] > MAX_PACKET_BEATS * 64 ||
+                                 (MOVER_SHORT_PULL != 0 &&
+                                  32'(held_wdata[31:24]) * 64 >= 32'(held_wdata[12:0]) + 64)) begin
                         write_result = RESULT_BAD_LENGTH;
                     end else if ((held_wdata & ~MOVER_TX_PULL_WRITE_MASK) != 0 ||
                                  !mover_range(mover_tx_address, {19'd0, held_wdata[12:0]}) ||
@@ -1177,7 +1183,8 @@ module r5_packet_queue_provider #(
                     REG_TX_BEATS: value = tx_stage_beats;
                     REG_TX_REJECTED: value = tx_rejected;
                     REG_PROVIDER_FEATURES: value = 32'h8000_0003 | (MOVER_ENABLE != 0 ? 32'h4 : 32'h0) |
-                                                   (MOVER_ENABLE != 0 && MOVER_RX_SUMMARY != 0 ? 32'h8 : 32'h0);
+                                                   (MOVER_ENABLE != 0 && MOVER_RX_SUMMARY != 0 ? 32'h8 : 32'h0) |
+                                                   (MOVER_ENABLE != 0 && MOVER_SHORT_PULL != 0 ? 32'h20 : 32'h0);
                     REG_TX_DEFAULTS: begin
                         value = 32'd0;
                         value[8] = tx_stage_defaults;
@@ -1949,6 +1956,9 @@ module r5_packet_queue_provider #(
                 .rx_event(mover_rx_event), .rx_event_result(mover_rx_event_result),
                 .tx_pull(mover_tx_pull_success), .tx_pull_address(mover_tx_address),
                 .tx_pull_completion(mover_tx_completion), .tx_pull_bytes(held_wdata[12:0]),
+                .tx_pull_data_bytes(MOVER_SHORT_PULL != 0 && held_wdata[31:24] != 0 &&
+                                    {held_wdata[30:24], 6'd0} < held_wdata[12:0] ?
+                                    {held_wdata[30:24], 6'd0} : held_wdata[12:0]),
                 .tx_pull_id(held_wdata[16 +: STREAM_ID_BITS]),
                 .tx_pending(mover_tx_pending), .tx_busy(mover_tx_busy),
                 .tx_accept(mover_tx_accept),

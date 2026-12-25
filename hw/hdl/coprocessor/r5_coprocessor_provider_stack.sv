@@ -5,7 +5,8 @@ module r5_coprocessor_provider_stack #(
     parameter integer MAX_PACKET_BEATS = 64,
     parameter integer MOVER_ENABLE = 0,
     parameter integer MOVER_DATA_BITS = 128,
-    parameter integer MOVER_RX_SUMMARY = 0
+    parameter integer MOVER_RX_SUMMARY = 0,
+    parameter integer MOVER_SHORT_PULL = 0
 ) (
     input logic aclk,
     input logic aresetn,
@@ -194,7 +195,8 @@ module r5_coprocessor_provider_stack #(
         .MAX_PACKET_BEATS(MAX_PACKET_BEATS),
         .MOVER_ENABLE(MOVER_ENABLE),
         .MOVER_DATA_BITS(MOVER_DATA_BITS),
-        .MOVER_RX_SUMMARY(MOVER_RX_SUMMARY)
+        .MOVER_RX_SUMMARY(MOVER_RX_SUMMARY),
+        .MOVER_SHORT_PULL(MOVER_SHORT_PULL)
     ) inst_backend (
         .aclk(aclk), .aresetn(aresetn),
         .provider_selected(provider_selected), .provider_quiesce(provider_quiesce),

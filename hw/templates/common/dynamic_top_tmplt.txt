@@ -1812,6 +1812,9 @@ module design_dynamic_top #(
 {% if cnfg.en_v80_r5_provider_mover_summary %}
         .MOVER_RX_SUMMARY(1),
 {% endif %}
+{% if cnfg.en_v80_r5_provider_mover_short_pull %}
+        .MOVER_SHORT_PULL(1),
+{% endif %}
 {% endif %}
         .MAX_PACKET_BEATS({{ cnfg.v80_r5_provider_max_beats | default(64, true) }})
     ) inst_r5_provider (

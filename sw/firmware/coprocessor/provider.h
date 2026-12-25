@@ -111,6 +111,17 @@ enum cyt_provider_result cyt_provider_send(
     const struct cyt_provider_packet_metadata *metadata,
     struct cyt_provider_wait *wait);
 
+/* Sends a packet of length bytes whose bytes from data_length on are zero. With the
+ * mover's short pull only the 64-byte beats that hold data are read and the provider
+ * sends zero beats for the rest; otherwise this is cyt_provider_send. */
+enum cyt_provider_result cyt_provider_send_prefix(
+    cyt_provider *provider,
+    const void *buffer,
+    size_t length,
+    size_t data_length,
+    const struct cyt_provider_packet_metadata *metadata,
+    struct cyt_provider_wait *wait);
+
 /* Waits until the mover has read the buffer of the previous send and returns that
  * pull's result; returns OK at once if no pull is outstanding. Only then may that
  * buffer change. */

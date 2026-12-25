@@ -182,6 +182,7 @@ static void mover_push(mock_provider *mock) {
 
 static void mover_pull(mock_provider *mock, uint32_t value) {
     const uint32_t bytes = value & 0x1fffu;
+    const uint32_t data_beats = value >> 24u;
     const uint8_t *source = bus_host(mock->mover_tx_address, bytes);
     uint32_t beat;
     uint32_t byte_index;
@@ -190,7 +191,8 @@ static void mover_pull(mock_provider *mock, uint32_t value) {
         const uint32_t valid = bytes - beat * 64u < 64u ? bytes - beat * 64u : 64u;
         for (byte_index = 0u; byte_index < 64u; ++byte_index) {
             mock->wire.bytes[beat][byte_index] =
-                byte_index < valid ? source[beat * 64u + byte_index] : 0u;
+                byte_index < valid && (data_beats == 0u || beat < data_beats) ?
+                    source[beat * 64u + byte_index] : 0u;
         }
         mock->wire.keep[beat] = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - 1u;
         mock->wire.id[beat] = (uint8_t)((value >> 16u) & 0x3fu);
@@ -838,6 +840,49 @@ static void test_mover_send_complete(void) {
     printf("mover send_complete: waits for the pull, then returns its result once\n");
 }
 
+/* send_prefix: with the short pull only the data beats are read and the rest of the
+ * packet is zero; without it the whole buffer is sent. */
+static void test_mover_send_prefix(void) {
+    static mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata = {.beat_count = 56u};
+    struct cyt_provider_wait wait = {.polls_left = 3u};
+    cyt_provider *provider;
+    uint32_t beat;
+    uint32_t index;
+
+    for (beat = 0u; beat < 56u; ++beat) {
+        metadata.beat_id[beat] = 5u;
+    }
+    for (index = 0u; index < 3566u; ++index) {
+        mover_buffer[index] = index < 150u ? (uint8_t)(index + 1u) : 0u;
+    }
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES | CYT_PROVIDER_FEATURE_MOVER_SHORT_PULL);
+    provider = open_provider(&mock, &identity);
+    mock.transmit_writes = 0u;
+    assert(cyt_provider_send_prefix(provider, mover_buffer, 3566u, 150u, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(mock.transmit_writes == 0u && mock.wire.beats == 56u);
+    assert(mock.wire.bytes[2][21] == 150u && mock.wire.last[55] &&
+           mock.wire.keep[55] == (UINT64_C(1) << 46u) - 1u);
+    /* Bytes past the data beats are not read. */
+    mover_buffer[200] = 0xeeu;
+    wait.polls_left = 3u;
+    assert(cyt_provider_send_prefix(provider, mover_buffer, 3566u, 150u, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(mock.wire.bytes[3][8] == 0u);
+    mover_buffer[200] = 0u;
+    assert(cyt_provider_send_complete(provider, &wait) == CYT_PROVIDER_OK);
+
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES);
+    provider = open_provider(&mock, &identity);
+    wait.polls_left = 3u;
+    assert(cyt_provider_send_prefix(provider, mover_buffer, 3566u, 150u, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(mock.wire.beats == 56u && mock.wire.bytes[2][21] == 150u);
+    printf("mover send_prefix: short pull of 3 of 56 beats, full send without the feature\n");
+}
+
 /* Oversize requests, unreachable buffers and rebinding. */
 static void test_mover_receive_edges(void) {
     static mock_provider mock;
@@ -1065,6 +1110,7 @@ int main(void) {
     test_mover_send_matches_register_path();
     test_mover_send_completion();
     test_mover_send_complete();
+    test_mover_send_prefix();
     test_mover_receive_edges();
     test_status_reads_fault_only_when_unhealthy();
     test_binding_status_is_one_read();

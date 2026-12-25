@@ -22,3 +22,5 @@ On the Cortex-R5 the SLVERR arrives as a synchronous external data abort on the 
 - DFAR is in the 64 KiB provider window.
 
 In that case `cyt_provider_r5_load32` returns 0 in the interrupted mode. Any other abort reaches the fallback with `lr_abt`, `SPSR_abt`, `r0` and `r1` as on exception entry; `r2`, `r3` and `r12` are clobbered. `tests/coprocessor_ports/r5-epoch-resume-check.nix` checks this on a Unicorn Cortex-R5 model, and `firmware_provider_test.c` checks the library's repeat.
+
+`cyt_provider_send_prefix` sends a packet whose bytes past a given length are zero. With the mover's short pull (feature bit 5) only the 64-byte beats that hold data are read and the provider sends zeros for the rest; without it, it is `cyt_provider_send`.

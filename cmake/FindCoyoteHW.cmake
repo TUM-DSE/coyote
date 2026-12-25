@@ -341,6 +341,7 @@ set(EN_V80_R5_PROVIDER_MOVER 0 CACHE STRING "Enable the R5 provider packet mover
 # With the mover: each pushed request's RX descriptor carries a nonzero-beat summary
 # (provider feature bit 3), so firmware can check zero regions without reading them.
 set(EN_V80_R5_PROVIDER_MOVER_SUMMARY 0 CACHE STRING "Write the nonzero-beat summary of each pushed request into the mover's RX descriptor")
+set(EN_V80_R5_PROVIDER_MOVER_SHORT_PULL 0 CACHE STRING "Let the R5 provider mover pull only the start of a response and send zeros for the rest")
 
 # Clock uncertainty for HLS synthesis; default 27% since HLS estimates can be different from the actual PnR
 # Therefore, HLS synthesis should always be performed conservatively, with a higher clock uncertainty
@@ -1120,6 +1121,12 @@ macro(validation_checks_hw)
         if(BUILD_APP)
             message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER belongs to static/shell builds")
         endif()
+    endif()
+    if(NOT EN_V80_R5_PROVIDER_MOVER_SHORT_PULL MATCHES "^[01]$")
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_SHORT_PULL must be 0 or 1")
+    endif()
+    if(EN_V80_R5_PROVIDER_MOVER_SHORT_PULL AND NOT EN_V80_R5_PROVIDER_MOVER)
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_SHORT_PULL requires EN_V80_R5_PROVIDER_MOVER=1")
     endif()
 
     if(BUILD_SHELL OR BUILD_STATIC)

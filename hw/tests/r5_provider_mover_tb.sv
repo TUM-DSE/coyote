@@ -35,7 +35,8 @@ module r5_provider_mover_tb #(
     parameter integer READ_LATENCY = 24,
     parameter integer WRITE_LATENCY = 24,
     parameter integer RANDOM_STALLS = 1,
-    parameter integer RX_SUMMARY = 0
+    parameter integer RX_SUMMARY = 0,
+    parameter integer SHORT_PULL = 1
 );
     localparam integer MB = MOVER_BITS / 8;
     localparam logic [31:0] TCM = 32'hffe0_0000;
@@ -99,7 +100,8 @@ module r5_provider_mover_tb #(
         .MMIO_TIMEOUT_CYCLES(32),
         .MOVER_ENABLE(1),
         .MOVER_DATA_BITS(MOVER_BITS),
-        .MOVER_RX_SUMMARY(RX_SUMMARY)
+        .MOVER_RX_SUMMARY(RX_SUMMARY),
+        .MOVER_SHORT_PULL(SHORT_PULL)
     ) dut (
         .aclk(clk), .aresetn(resetn),
         .provider_selected(selected), .provider_quiesce(quiesce),
@@ -781,6 +783,61 @@ module r5_provider_mover_tb #(
                 else $fatal(1, "pulled and staged responses differ at beat %0d", index);
     endtask
 
+    // Short pull: only the first data beats are read, the rest of the packet leaves as
+    // zero beats, also over transmit slots that still hold an earlier nonzero packet.
+    task automatic check_short_pull;
+        integer slot;
+        integer beat;
+        logic [511:0] expected;
+        if (SHORT_PULL == 0) begin
+            axil_write(16'h01d8, {8'd3, 8'd21, 16'(RESPONSE_BYTES)}, 2'b00);
+            expect_last_command(8'd12, 8'd16);
+        end else begin
+            axil_write(16'h01d8, {8'd57, 8'd21, 16'(RESPONSE_BYTES)}, 2'b00);
+            expect_last_command(8'd12, 8'd5);
+            // Every slot first holds a dense nonzero packet.
+            for (index = 0; index < RESPONSE_BYTES + 64; index = index + 1)
+                set_memory_byte(RX_BUFFER + index, 8'((index * 3) | 1));
+            for (slot = 0; slot < 4; slot = slot + 1) begin
+                clear_word(TX_COMPLETION);
+                axil_write(16'h01d8, {16'd21, 16'(RESPONSE_BYTES)}, 2'b00);
+                expect_last_command(8'd12, 8'd0);
+                capture_response(56, 0);
+                wait_completion(completion);
+            end
+            // 150 data bytes, zero to the end of the third beat, garbage past it.
+            for (index = 0; index < RESPONSE_BYTES + 64; index = index + 1)
+                set_memory_byte(RX_BUFFER + index, index < 150 ? response_byte(5, index) :
+                                                   (index < 192 ? 8'h00 : 8'hee));
+            for (slot = 0; slot < 4; slot = slot + 1) begin
+                clear_word(TX_COMPLETION);
+                start_cycle = cycle;
+                axil_write(16'h01d8, {8'd3, 8'd21, 16'(RESPONSE_BYTES)}, 2'b00);
+                expect_last_command(8'd12, 8'd0);
+                capture_response(56, 0);
+                wait_completion(completion);
+                if (slot == 0)
+                    $display("tx short pull 3566 B (3 data beats): %0d cycles from the doorbell to the first beat, %0d to the completion write",
+                             first_response_cycle - start_cycle, completion_write_cycle - start_cycle);
+                for (beat = 0; beat < 56; beat = beat + 1) begin
+                    for (lane = 0; lane < 64; lane = lane + 1)
+                        expected[lane*8 +: 8] = beat * 64 + lane < 150 ?
+                                                response_byte(5, beat * 64 + lane) : 8'd0;
+                    assert(wire_data[beat] == expected && wire_id[beat] == 6'd21 &&
+                           wire_last[beat] == (beat == 55) &&
+                           wire_keep[beat] == (beat == 55 ? (64'd1 << 46) - 64'd1 : ~64'd0))
+                        else $fatal(1, "short pull: slot %0d beat %0d differs", slot, beat);
+                end
+            end
+            // All beats as data is a full pull.
+            axil_write(16'h01d8, {8'd56, 8'd21, 16'(RESPONSE_BYTES)}, 2'b00);
+            expect_last_command(8'd12, 8'd0);
+            capture_response(56, 0);
+            wait_completion(completion);
+            assert(wire_data[3][7:0] == 8'hee) else $fatal(1, "a 56-beat pull did not read beat 3");
+        end
+    endtask
+
     // Short and odd lengths.
     task automatic check_pull_lengths;
         for (index = 0; index < 4; index = index + 1) begin
@@ -948,7 +1005,8 @@ module r5_provider_mover_tb #(
         wait_cycles(3);
 
         axil_read(16'h0158, value, 2'b00);
-        assert(value == (RX_SUMMARY != 0 ? 32'h8000_000f : 32'h8000_0007))
+        assert(value == ((RX_SUMMARY != 0 ? 32'h8000_000f : 32'h8000_0007) |
+                         (SHORT_PULL != 0 ? 32'h20 : 32'h0)))
             else $fatal(1, "feature word %h", value);
         axil_write(16'h0040, 32'd1, 2'b00);
         axil_write(16'h0044, 32'd1, 2'b00);
@@ -969,6 +1027,7 @@ module r5_provider_mover_tb #(
         check_push_armed_late();
         check_pull_matches_register_path();
         check_pull_lengths();
+        check_short_pull();
         check_pull_before_push();
         check_oversize_request();
         check_bus_errors();
