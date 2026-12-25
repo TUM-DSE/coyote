@@ -571,7 +571,7 @@ int main(void) {
     poll_receive(opened);
     assert(cyt_provider_ack_quiesce(opened) == CYT_PROVIDER_OK);
 
-    {
+    if (CYT_PROVIDER_R5_RX_DMA) {
         struct cyt_provider_packet_metadata metadata;
         struct cyt_provider_wait wait = {.polls_left = 1u};
         size_t length;
