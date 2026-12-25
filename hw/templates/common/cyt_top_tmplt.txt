@@ -351,6 +351,9 @@ module cyt_top (
 {% if cnfg.en_rpu_direct_ctrl %}
     AXI4L #(.AXI4L_DATA_BITS(32), .AXI4L_ADDR_BITS(32)) axi_r5_direct_st2sh ();
 {% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+    AXI4 #(.AXI4_ADDR_BITS(32), .AXI4_DATA_BITS(128), .AXI4_ID_BITS(1)) axi_r5_mover_sh2st ();
+{% endif %}
 
 {% if cnfg.en_amc %}
     // Example 14 — vFPGA <-> R5 OCM channel. Reverse of axi_main: the SHELL is
@@ -462,6 +465,9 @@ module cyt_top (
 {% endif %}
 {% if cnfg.en_rpu_direct_ctrl %}
         .m_axi_r5_direct(axi_r5_direct_st2sh),
+{% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+        .s_axi_r5_mover(axi_r5_mover_sh2st),
 {% endif %}
 
         .m_axis_dyn_out(axis_dyn_st2sh),
@@ -623,6 +629,37 @@ module cyt_top (
         .s_axi_r5_direct_wready(axi_r5_direct_st2sh.wready),
         .s_axi_r5_direct_wstrb(axi_r5_direct_st2sh.wstrb),
         .s_axi_r5_direct_wvalid(axi_r5_direct_st2sh.wvalid),
+{% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+        .m_axi_r5_mover_awaddr(axi_r5_mover_sh2st.awaddr),
+        .m_axi_r5_mover_awlen(axi_r5_mover_sh2st.awlen),
+        .m_axi_r5_mover_awsize(axi_r5_mover_sh2st.awsize),
+        .m_axi_r5_mover_awburst(axi_r5_mover_sh2st.awburst),
+        .m_axi_r5_mover_awcache(axi_r5_mover_sh2st.awcache),
+        .m_axi_r5_mover_awprot(axi_r5_mover_sh2st.awprot),
+        .m_axi_r5_mover_awvalid(axi_r5_mover_sh2st.awvalid),
+        .m_axi_r5_mover_awready(axi_r5_mover_sh2st.awready),
+        .m_axi_r5_mover_wdata(axi_r5_mover_sh2st.wdata),
+        .m_axi_r5_mover_wstrb(axi_r5_mover_sh2st.wstrb),
+        .m_axi_r5_mover_wlast(axi_r5_mover_sh2st.wlast),
+        .m_axi_r5_mover_wvalid(axi_r5_mover_sh2st.wvalid),
+        .m_axi_r5_mover_wready(axi_r5_mover_sh2st.wready),
+        .m_axi_r5_mover_bresp(axi_r5_mover_sh2st.bresp),
+        .m_axi_r5_mover_bvalid(axi_r5_mover_sh2st.bvalid),
+        .m_axi_r5_mover_bready(axi_r5_mover_sh2st.bready),
+        .m_axi_r5_mover_araddr(axi_r5_mover_sh2st.araddr),
+        .m_axi_r5_mover_arlen(axi_r5_mover_sh2st.arlen),
+        .m_axi_r5_mover_arsize(axi_r5_mover_sh2st.arsize),
+        .m_axi_r5_mover_arburst(axi_r5_mover_sh2st.arburst),
+        .m_axi_r5_mover_arcache(axi_r5_mover_sh2st.arcache),
+        .m_axi_r5_mover_arprot(axi_r5_mover_sh2st.arprot),
+        .m_axi_r5_mover_arvalid(axi_r5_mover_sh2st.arvalid),
+        .m_axi_r5_mover_arready(axi_r5_mover_sh2st.arready),
+        .m_axi_r5_mover_rdata(axi_r5_mover_sh2st.rdata),
+        .m_axi_r5_mover_rresp(axi_r5_mover_sh2st.rresp),
+        .m_axi_r5_mover_rlast(axi_r5_mover_sh2st.rlast),
+        .m_axi_r5_mover_rvalid(axi_r5_mover_sh2st.rvalid),
+        .m_axi_r5_mover_rready(axi_r5_mover_sh2st.rready),
 {% endif %}
     
     {% for i in range(0, cnfg.n_schan) %}

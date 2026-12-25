@@ -2,7 +2,9 @@
 
 module r5_coprocessor_provider_stack #(
     parameter integer QUEUE_DEPTH = 4,
-    parameter integer MAX_PACKET_BEATS = 64
+    parameter integer MAX_PACKET_BEATS = 64,
+    parameter integer MOVER_ENABLE = 0,
+    parameter integer MOVER_DATA_BITS = 128
 ) (
     input logic aclk,
     input logic aresetn,
@@ -88,7 +90,38 @@ module r5_coprocessor_provider_stack #(
     output logic status_idle,
     output logic [2:0] status_state,
     output logic [15:0] status_endpoint,
-    output logic [31:0] status_generation
+    output logic [31:0] status_generation,
+
+    // Packet mover master into processor memory (unused without MOVER_ENABLE).
+    output logic [31:0] m_axi_mover_awaddr,
+    output logic [7:0] m_axi_mover_awlen,
+    output logic [2:0] m_axi_mover_awsize,
+    output logic [1:0] m_axi_mover_awburst,
+    output logic [3:0] m_axi_mover_awcache,
+    output logic [2:0] m_axi_mover_awprot,
+    output logic m_axi_mover_awvalid,
+    input logic m_axi_mover_awready,
+    output logic [MOVER_DATA_BITS-1:0] m_axi_mover_wdata,
+    output logic [MOVER_DATA_BITS/8-1:0] m_axi_mover_wstrb,
+    output logic m_axi_mover_wlast,
+    output logic m_axi_mover_wvalid,
+    input logic m_axi_mover_wready,
+    input logic [1:0] m_axi_mover_bresp,
+    input logic m_axi_mover_bvalid,
+    output logic m_axi_mover_bready,
+    output logic [31:0] m_axi_mover_araddr,
+    output logic [7:0] m_axi_mover_arlen,
+    output logic [2:0] m_axi_mover_arsize,
+    output logic [1:0] m_axi_mover_arburst,
+    output logic [3:0] m_axi_mover_arcache,
+    output logic [2:0] m_axi_mover_arprot,
+    output logic m_axi_mover_arvalid,
+    input logic m_axi_mover_arready,
+    input logic [MOVER_DATA_BITS-1:0] m_axi_mover_rdata,
+    input logic [1:0] m_axi_mover_rresp,
+    input logic m_axi_mover_rlast,
+    input logic m_axi_mover_rvalid,
+    output logic m_axi_mover_rready
 );
     logic provider_available;
     logic provider_healthy;
@@ -157,7 +190,9 @@ module r5_coprocessor_provider_stack #(
     // the provider metadata used by the dynamic-layer build.
     r5_packet_queue_provider #(
         .QUEUE_DEPTH(QUEUE_DEPTH),
-        .MAX_PACKET_BEATS(MAX_PACKET_BEATS)
+        .MAX_PACKET_BEATS(MAX_PACKET_BEATS),
+        .MOVER_ENABLE(MOVER_ENABLE),
+        .MOVER_DATA_BITS(MOVER_DATA_BITS)
     ) inst_backend (
         .aclk(aclk), .aresetn(aresetn),
         .provider_selected(provider_selected), .provider_quiesce(provider_quiesce),
@@ -197,7 +232,36 @@ module r5_coprocessor_provider_stack #(
         .provider_mmio_araddr(provider_mmio_araddr), .provider_mmio_arprot(provider_mmio_arprot),
         .provider_mmio_arvalid(provider_mmio_arvalid), .provider_mmio_arready(provider_mmio_arready),
         .provider_mmio_rdata(provider_mmio_rdata), .provider_mmio_rresp(provider_mmio_rresp),
-        .provider_mmio_rvalid(provider_mmio_rvalid), .provider_mmio_rready(provider_mmio_rready)
+        .provider_mmio_rvalid(provider_mmio_rvalid), .provider_mmio_rready(provider_mmio_rready),
+        .m_axi_mover_awaddr(m_axi_mover_awaddr),
+        .m_axi_mover_awlen(m_axi_mover_awlen),
+        .m_axi_mover_awsize(m_axi_mover_awsize),
+        .m_axi_mover_awburst(m_axi_mover_awburst),
+        .m_axi_mover_awcache(m_axi_mover_awcache),
+        .m_axi_mover_awprot(m_axi_mover_awprot),
+        .m_axi_mover_awvalid(m_axi_mover_awvalid),
+        .m_axi_mover_awready(m_axi_mover_awready),
+        .m_axi_mover_wdata(m_axi_mover_wdata),
+        .m_axi_mover_wstrb(m_axi_mover_wstrb),
+        .m_axi_mover_wlast(m_axi_mover_wlast),
+        .m_axi_mover_wvalid(m_axi_mover_wvalid),
+        .m_axi_mover_wready(m_axi_mover_wready),
+        .m_axi_mover_bresp(m_axi_mover_bresp),
+        .m_axi_mover_bvalid(m_axi_mover_bvalid),
+        .m_axi_mover_bready(m_axi_mover_bready),
+        .m_axi_mover_araddr(m_axi_mover_araddr),
+        .m_axi_mover_arlen(m_axi_mover_arlen),
+        .m_axi_mover_arsize(m_axi_mover_arsize),
+        .m_axi_mover_arburst(m_axi_mover_arburst),
+        .m_axi_mover_arcache(m_axi_mover_arcache),
+        .m_axi_mover_arprot(m_axi_mover_arprot),
+        .m_axi_mover_arvalid(m_axi_mover_arvalid),
+        .m_axi_mover_arready(m_axi_mover_arready),
+        .m_axi_mover_rdata(m_axi_mover_rdata),
+        .m_axi_mover_rresp(m_axi_mover_rresp),
+        .m_axi_mover_rlast(m_axi_mover_rlast),
+        .m_axi_mover_rvalid(m_axi_mover_rvalid),
+        .m_axi_mover_rready(m_axi_mover_rready)
     );
 
     coprocessor_port_gateway #(.N_PROVIDERS(1)) inst_gateway (

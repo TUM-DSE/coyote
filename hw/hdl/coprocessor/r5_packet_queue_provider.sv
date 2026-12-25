@@ -10,7 +10,15 @@ module r5_packet_queue_provider #(
     parameter integer MMIO_ADDR_BITS = 12,
     parameter integer MMIO_DATA_BITS = 64,
     parameter integer MMIO_TIMEOUT_CYCLES = 1024,
-    parameter logic [15:0] EXPECTED_FIRMWARE_ABI = 16'd1
+    parameter logic [15:0] EXPECTED_FIRMWARE_ABI = 16'd1,
+    // Packet mover (r5_provider_mover) into processor memory over m_axi_mover. Its
+    // targets must lie inside one of the two windows.
+    parameter integer MOVER_ENABLE = 0,
+    parameter integer MOVER_DATA_BITS = 128,
+    parameter logic [31:0] MOVER_WINDOW0_BASE = 32'hffe0_0000,
+    parameter logic [31:0] MOVER_WINDOW0_BYTES = 32'h0004_0000,
+    parameter logic [31:0] MOVER_WINDOW1_BASE = 32'hfffc_0000,
+    parameter logic [31:0] MOVER_WINDOW1_BYTES = 32'h0004_0000
 ) (
     input  logic aclk,
     input  logic aresetn,
@@ -84,7 +92,37 @@ module r5_packet_queue_provider #(
     input  logic [MMIO_DATA_BITS-1:0]  provider_mmio_rdata,
     input  logic [1:0]                 provider_mmio_rresp,
     input  logic                       provider_mmio_rvalid,
-    output logic                       provider_mmio_rready
+    output logic                       provider_mmio_rready,
+
+    output logic [31:0]                m_axi_mover_awaddr,
+    output logic [7:0]                 m_axi_mover_awlen,
+    output logic [2:0]                 m_axi_mover_awsize,
+    output logic [1:0]                 m_axi_mover_awburst,
+    output logic [3:0]                 m_axi_mover_awcache,
+    output logic [2:0]                 m_axi_mover_awprot,
+    output logic                       m_axi_mover_awvalid,
+    input  logic                       m_axi_mover_awready,
+    output logic [MOVER_DATA_BITS-1:0] m_axi_mover_wdata,
+    output logic [MOVER_DATA_BITS/8-1:0] m_axi_mover_wstrb,
+    output logic                       m_axi_mover_wlast,
+    output logic                       m_axi_mover_wvalid,
+    input  logic                       m_axi_mover_wready,
+    input  logic [1:0]                 m_axi_mover_bresp,
+    input  logic                       m_axi_mover_bvalid,
+    output logic                       m_axi_mover_bready,
+    output logic [31:0]                m_axi_mover_araddr,
+    output logic [7:0]                 m_axi_mover_arlen,
+    output logic [2:0]                 m_axi_mover_arsize,
+    output logic [1:0]                 m_axi_mover_arburst,
+    output logic [3:0]                 m_axi_mover_arcache,
+    output logic [2:0]                 m_axi_mover_arprot,
+    output logic                       m_axi_mover_arvalid,
+    input  logic                       m_axi_mover_arready,
+    input  logic [MOVER_DATA_BITS-1:0] m_axi_mover_rdata,
+    input  logic [1:0]                 m_axi_mover_rresp,
+    input  logic                       m_axi_mover_rlast,
+    input  logic                       m_axi_mover_rvalid,
+    output logic                       m_axi_mover_rready
 );
 
     localparam integer KEEP_BITS = STREAM_DATA_BITS / 8;
@@ -124,6 +162,8 @@ module r5_packet_queue_provider #(
     localparam logic [7:0] CMD_MMIO_SUBMIT = 8'd8;
     localparam logic [7:0] CMD_MMIO_ACK = 8'd9;
     localparam logic [7:0] CMD_TX_STAGE = 8'd10;
+    localparam logic [7:0] CMD_MOVER_RX_ARM = 8'd11;
+    localparam logic [7:0] CMD_MOVER_TX_PULL = 8'd12;
 
     localparam logic [7:0] RESULT_OK = 8'd0;
     localparam logic [7:0] RESULT_EMPTY = 8'd1;
@@ -201,6 +241,20 @@ module r5_packet_queue_provider #(
     localparam logic [15:0] REG_MMIO_READ_HI = 16'h01a4;
     localparam logic [15:0] REG_MMIO_RESULT = 16'h01a8;
     localparam logic [15:0] REG_MMIO_ACK = 16'h01ac;
+
+    localparam logic [15:0] REG_MOVER_RX_ADDRESS = 16'h01c0;
+    localparam logic [15:0] REG_MOVER_RX_CAPACITY = 16'h01c4;
+    localparam logic [15:0] REG_MOVER_RX_DESCRIPTOR = 16'h01c8;
+    localparam logic [15:0] REG_MOVER_RX_ARM = 16'h01cc;
+    localparam logic [15:0] REG_MOVER_TX_ADDRESS = 16'h01d0;
+    localparam logic [15:0] REG_MOVER_TX_COMPLETION = 16'h01d4;
+    localparam logic [15:0] REG_MOVER_TX_PULL = 16'h01d8;
+    localparam logic [15:0] REG_MOVER_STATUS = 16'h01dc;
+    // Descriptor: token, info, generation, zero, then one attribute byte per beat.
+    localparam logic [31:0] MOVER_DESCRIPTOR_BYTES = 32'd80;
+    localparam logic [31:0] MOVER_COMPLETION_BYTES = 32'd16;
+    localparam logic [31:0] MOVER_TX_PULL_WRITE_MASK =
+        32'h0000_1fff | (((32'd1 << STREAM_ID_BITS) - 32'd1) << 16);
 
     localparam logic [15:0] RX_DATA_BASE = 16'h1000;
     localparam logic [15:0] RX_KEEP_BASE = 16'h2000;
@@ -371,6 +425,34 @@ module r5_packet_queue_provider #(
     logic mmio_ar_sent;
     logic [MMIO_TIMEOUT_BITS-1:0] mmio_timeout_count;
 
+    logic [31:0] mover_rx_address;
+    logic [31:0] mover_rx_capacity;
+    logic [31:0] mover_rx_descriptor;
+    logic [31:0] mover_tx_address;
+    logic [31:0] mover_tx_completion;
+    logic [7:0] mover_rx_result;
+    logic [7:0] mover_tx_result;
+    logic mover_rx_arm_success;
+    logic mover_tx_pull_success;
+    logic mover_rx_armed;
+    logic mover_rx_busy;
+    logic mover_rx_read_enable;
+    logic [BEAT_BITS-1:0] mover_rx_read_beat;
+    logic mover_rx_pop;
+    logic mover_rx_event;
+    logic [7:0] mover_rx_event_result;
+    logic mover_tx_pending;
+    logic mover_tx_busy;
+    logic mover_tx_accept;
+    logic mover_tx_write_enable;
+    logic [BEAT_BITS-1:0] mover_tx_write_beat;
+    logic [PACKET_MEMORY_BYTES-1:0] mover_tx_write_bytes;
+    logic [PACKET_MEMORY_BITS-1:0] mover_tx_write_data;
+    logic mover_tx_commit;
+    logic mover_tx_event;
+    logic [7:0] mover_tx_event_result;
+    logic mover_tx_owned;
+
     logic write_execute;
     logic write_epoch_valid;
     logic [15:0] write_address;
@@ -539,6 +621,19 @@ module r5_packet_queue_provider #(
         end
     endfunction
 
+    // A mover range is bus-aligned and inside one window.
+    function automatic logic mover_range(input logic [31:0] address, input logic [31:0] bytes);
+        logic [32:0] range_end;
+        begin
+            range_end = {1'b0, address} + {1'b0, bytes};
+            mover_range = address[$clog2(MOVER_DATA_BITS/8)-1:0] == 0 &&
+                ((address >= MOVER_WINDOW0_BASE &&
+                  range_end <= {1'b0, MOVER_WINDOW0_BASE} + {1'b0, MOVER_WINDOW0_BYTES}) ||
+                 (address >= MOVER_WINDOW1_BASE &&
+                  range_end <= {1'b0, MOVER_WINDOW1_BASE} + {1'b0, MOVER_WINDOW1_BYTES}));
+        end
+    endfunction
+
     function automatic logic rx_memory_address(input logic [15:0] address);
         rx_memory_address =
             (address >= RX_DATA_BASE && address < RX_DATA_BASE + 16'h1000) ||
@@ -611,6 +706,8 @@ module r5_packet_queue_provider #(
         quiesce_ack_success = 1'b0;
         mmio_submit_success = 1'b0;
         mmio_ack_success = 1'b0;
+        mover_rx_arm_success = 1'b0;
+        mover_tx_pull_success = 1'b0;
 
         // Held address/data belong to independent AXI channels. Decode side
         // effects only when both halves of a new write are ready to execute.
@@ -622,11 +719,18 @@ module r5_packet_queue_provider #(
         end else if (held_wstrb != 4'hf) begin
             write_bus_response = AXI_SLVERR;
             write_result = RESULT_BAD_ACCESS;
+        end else if (MOVER_ENABLE == 0 && write_address >= REG_MOVER_RX_ADDRESS &&
+                     write_address <= REG_MOVER_STATUS) begin
+            write_known = 1'b0;
+            write_bus_response = AXI_DECERR;
+            write_result = RESULT_BAD_ACCESS;
         end else if (write_address >= TX_DATA_BASE && write_address < TX_DATA_BASE + 16'h1000) begin
             write_opcode = CMD_TX_STAGE;
             if (!generation_ready() || quiesce_acknowledged) begin
                 write_result = provider_fault ? RESULT_FAULTED :
                                (quiesce_acknowledged ? RESULT_QUIESCING : RESULT_STALE_GENERATION);
+            end else if (mover_tx_owned) begin
+                write_result = RESULT_BUSY;
             end else if (tx_count == QUEUE_DEPTH) begin
                 write_result = RESULT_FULL;
             end else begin
@@ -637,6 +741,8 @@ module r5_packet_queue_provider #(
             if (!generation_ready() || quiesce_acknowledged) begin
                 write_result = provider_fault ? RESULT_FAULTED :
                                (quiesce_acknowledged ? RESULT_QUIESCING : RESULT_STALE_GENERATION);
+            end else if (mover_tx_owned) begin
+                write_result = RESULT_BUSY;
             end else if (tx_count == QUEUE_DEPTH) begin
                 write_result = RESULT_FULL;
             end else begin
@@ -647,6 +753,8 @@ module r5_packet_queue_provider #(
             if (!generation_ready() || quiesce_acknowledged) begin
                 write_result = provider_fault ? RESULT_FAULTED :
                                (quiesce_acknowledged ? RESULT_QUIESCING : RESULT_STALE_GENERATION);
+            end else if (mover_tx_owned) begin
+                write_result = RESULT_BUSY;
             end else if (tx_count == QUEUE_DEPTH) begin
                 write_result = RESULT_FULL;
             end else begin
@@ -689,6 +797,8 @@ module r5_packet_queue_provider #(
                     write_opcode = CMD_RX_POP;
                     if (!generation_ready()) begin
                         write_result = RESULT_STALE_GENERATION;
+                    end else if (mover_rx_armed || mover_rx_busy) begin
+                        write_result = RESULT_BUSY;
                     end else if (rx_count == 0) begin
                         write_result = RESULT_EMPTY;
                     end else if (held_wdata != rx_token[rx_head]) begin
@@ -701,6 +811,8 @@ module r5_packet_queue_provider #(
                     write_opcode = CMD_TX_STAGE;
                     if (!generation_ready() || quiesce_acknowledged) begin
                         write_result = quiesce_acknowledged ? RESULT_QUIESCING : RESULT_STALE_GENERATION;
+                    end else if (mover_tx_owned) begin
+                        write_result = RESULT_BUSY;
                     end else if (tx_count == QUEUE_DEPTH) begin
                         write_result = RESULT_FULL;
                     end else if (held_wdata == 0 || held_wdata > MAX_PACKET_BEATS) begin
@@ -715,6 +827,8 @@ module r5_packet_queue_provider #(
                         write_result = RESULT_QUIESCING;
                     end else if (held_wdata != tx_stage_token) begin
                         write_result = RESULT_BAD_TOKEN;
+                    end else if (mover_tx_owned) begin
+                        write_result = RESULT_BUSY;
                     end else if (tx_count == QUEUE_DEPTH) begin
                         write_result = RESULT_FULL;
                     end else begin
@@ -725,6 +839,8 @@ module r5_packet_queue_provider #(
                     write_opcode = CMD_TX_STAGE;
                     if (!generation_ready() || quiesce_acknowledged) begin
                         write_result = quiesce_acknowledged ? RESULT_QUIESCING : RESULT_STALE_GENERATION;
+                    end else if (mover_tx_owned) begin
+                        write_result = RESULT_BUSY;
                     end else if (tx_count == QUEUE_DEPTH) begin
                         write_result = RESULT_FULL;
                     end else if ((held_wdata & ~TX_DEFAULTS_WRITE_MASK) != 0) begin
@@ -745,7 +861,8 @@ module r5_packet_queue_provider #(
                         write_result = RESULT_STALE_GENERATION;
                     end else if (!provider_quiesce || held_wdata != active_generation ||
                                  !firmware_idle || rx_count != 0 || tx_count != 0 ||
-                                 tx_stage_dirty || rx_packet_open || mmio_busy || mmio_done) begin
+                                 tx_stage_dirty || rx_packet_open || mmio_busy || mmio_done ||
+                                 mover_rx_busy || mover_tx_owned) begin
                         write_result = RESULT_BUSY;
                     end else begin
                         quiesce_ack_success = 1'b1;
@@ -785,6 +902,42 @@ module r5_packet_queue_provider #(
                         mmio_ack_success = 1'b1;
                     end
                 end
+                REG_MOVER_RX_ADDRESS, REG_MOVER_RX_CAPACITY, REG_MOVER_RX_DESCRIPTOR,
+                REG_MOVER_TX_ADDRESS, REG_MOVER_TX_COMPLETION: ;
+                REG_MOVER_RX_ARM: begin
+                    write_opcode = CMD_MOVER_RX_ARM;
+                    if (!generation_ready()) begin
+                        write_result = RESULT_STALE_GENERATION;
+                    end else if (quiesce_acknowledged) begin
+                        write_result = RESULT_QUIESCING;
+                    end else if (mover_rx_capacity == 0 ||
+                                 mover_rx_capacity > MAX_PACKET_BEATS * 64 ||
+                                 !mover_range(mover_rx_address, mover_rx_capacity) ||
+                                 !mover_range(mover_rx_descriptor, MOVER_DESCRIPTOR_BYTES)) begin
+                        write_result = RESULT_BAD_ACCESS;
+                    end else begin
+                        mover_rx_arm_success = 1'b1;
+                    end
+                end
+                REG_MOVER_TX_PULL: begin
+                    write_opcode = CMD_MOVER_TX_PULL;
+                    if (!generation_ready()) begin
+                        write_result = RESULT_STALE_GENERATION;
+                    end else if (quiesce_acknowledged) begin
+                        write_result = RESULT_QUIESCING;
+                    end else if (!mover_tx_accept || tx_stage_dirty || tx_commit_validation_active) begin
+                        write_result = RESULT_BUSY;
+                    end else if (held_wdata[12:0] == 0 ||
+                                 held_wdata[12:0] > MAX_PACKET_BEATS * 64) begin
+                        write_result = RESULT_BAD_LENGTH;
+                    end else if ((held_wdata & ~MOVER_TX_PULL_WRITE_MASK) != 0 ||
+                                 !mover_range(mover_tx_address, {19'd0, held_wdata[12:0]}) ||
+                                 !mover_range(mover_tx_completion, MOVER_COMPLETION_BYTES)) begin
+                        write_result = RESULT_BAD_ACCESS;
+                    end else begin
+                        mover_tx_pull_success = 1'b1;
+                    end
+                end
                 default: begin
                     write_known = 1'b0;
                     write_bus_response = AXI_DECERR;
@@ -807,10 +960,13 @@ module r5_packet_queue_provider #(
         rx_memory_write_data_next[TX_ENTRY_ID_LSB +: STREAM_ID_BITS] = s_axis_request_tid;
         rx_memory_write_data_next[TX_ENTRY_LAST_BIT] = s_axis_request_tlast;
 
-        rx_memory_read_enable = read_pending && !s_axi_rvalid &&
-                                !rx_memory_read_issued &&
-                                rx_memory_address(held_araddr[15:0]);
-        beat_index = rx_memory_beat(held_araddr[15:0]);
+        // A register read of packet memory waits while the mover pushes.
+        rx_memory_read_enable = (read_pending && !s_axi_rvalid &&
+                                 !rx_memory_read_issued && !mover_rx_busy &&
+                                 rx_memory_address(held_araddr[15:0])) ||
+                                mover_rx_read_enable;
+        beat_index = mover_rx_read_enable ? integer'(mover_rx_read_beat) :
+                                            rx_memory_beat(held_araddr[15:0]);
         rx_memory_read_address =
             PACKET_MEMORY_ADDR_BITS'(tx_memory_index(rx_head, beat_index));
 
@@ -949,8 +1105,9 @@ module r5_packet_queue_provider #(
         provider_idle = firmware_idle && rx_count == 0 && tx_count == 0 &&
                         !rx_packet_open && !rx_completion_capture_valid &&
                         !rx_completion_valid && !tx_stage_dirty &&
-                        !mmio_busy && !mmio_done &&
+                        !mmio_busy && !mmio_done && !mover_rx_busy && !mover_tx_owned &&
                         (!provider_quiesce || quiesce_acknowledged);
+        mover_tx_owned = mover_tx_pending || mover_tx_busy;
     end
 
     function automatic [31:0] read_register(input logic [15:0] address, output logic known);
@@ -1016,7 +1173,7 @@ module r5_packet_queue_provider #(
                     REG_TX_TOKEN: value = tx_stage_token;
                     REG_TX_BEATS: value = tx_stage_beats;
                     REG_TX_REJECTED: value = tx_rejected;
-                    REG_PROVIDER_FEATURES: value = 32'h8000_0003;
+                    REG_PROVIDER_FEATURES: value = 32'h8000_0003 | (MOVER_ENABLE != 0 ? 32'h4 : 32'h0);
                     REG_TX_DEFAULTS: begin
                         value = 32'd0;
                         value[8] = tx_stage_defaults;
@@ -1044,6 +1201,17 @@ module r5_packet_queue_provider #(
                     REG_MMIO_READ_LO: value = mmio_read_data_reg[31:0];
                     REG_MMIO_READ_HI: value = mmio_read_data_reg[63:32];
                     REG_MMIO_RESULT: value = mmio_result;
+                    REG_MOVER_RX_ADDRESS: begin value = mover_rx_address; known = MOVER_ENABLE != 0; end
+                    REG_MOVER_RX_CAPACITY: begin value = mover_rx_capacity; known = MOVER_ENABLE != 0; end
+                    REG_MOVER_RX_DESCRIPTOR: begin value = mover_rx_descriptor; known = MOVER_ENABLE != 0; end
+                    REG_MOVER_TX_ADDRESS: begin value = mover_tx_address; known = MOVER_ENABLE != 0; end
+                    REG_MOVER_TX_COMPLETION: begin value = mover_tx_completion; known = MOVER_ENABLE != 0; end
+                    REG_MOVER_STATUS: begin
+                        value = {mover_tx_result, mover_rx_result, 4'd0,
+                                 4'($clog2(MOVER_DATA_BITS/8)), 4'd0, mover_tx_busy,
+                                 mover_tx_pending, mover_rx_busy, mover_rx_armed};
+                        known = MOVER_ENABLE != 0;
+                    end
                     default: known = 1'b0;
                 endcase
             end
@@ -1137,6 +1305,13 @@ module r5_packet_queue_provider #(
             mmio_w_sent <= 1'b0;
             mmio_ar_sent <= 1'b0;
             mmio_timeout_count <= '0;
+            mover_rx_address <= '0;
+            mover_rx_capacity <= '0;
+            mover_rx_descriptor <= '0;
+            mover_tx_address <= '0;
+            mover_tx_completion <= '0;
+            mover_rx_result <= RESULT_OK;
+            mover_tx_result <= RESULT_OK;
             for (identity_index = 0; identity_index < 8; identity_index = identity_index + 1) begin
                 firmware_identity[identity_index] <= '0;
             end
@@ -1198,7 +1373,7 @@ module r5_packet_queue_provider #(
             if (read_pending && !s_axi_rvalid) begin
                 if (rx_memory_address(held_araddr[15:0]) &&
                     !rx_memory_read_issued) begin
-                    rx_memory_read_issued <= 1'b1;
+                    if (!mover_rx_busy) rx_memory_read_issued <= 1'b1;
                 end else begin
                     read_pending <= 1'b0;
                     rx_memory_read_issued <= 1'b0;
@@ -1399,13 +1574,22 @@ module r5_packet_queue_provider #(
                                 mmio_operation_write <= held_wdata[0];
                                 mmio_write_strobe <= held_wdata[8:1];
                             end
+                            REG_MOVER_RX_ADDRESS: mover_rx_address <= held_wdata;
+                            REG_MOVER_RX_CAPACITY: mover_rx_capacity <= held_wdata;
+                            REG_MOVER_RX_DESCRIPTOR: mover_rx_descriptor <= held_wdata;
+                            REG_MOVER_TX_ADDRESS: mover_tx_address <= held_wdata;
+                            REG_MOVER_TX_COMPLETION: mover_tx_completion <= held_wdata;
                         default: ;
                     endcase
                 end
 
                 if (write_opcode == CMD_TX_COMMIT && !tx_commit_success)
                     tx_rejection_event <= 1'b1;
+                if (write_opcode == CMD_MOVER_RX_ARM) mover_rx_result <= write_result;
+                if (write_opcode == CMD_MOVER_TX_PULL) mover_tx_result <= write_result;
             end
+            if (mover_rx_event) mover_rx_result <= mover_rx_event_result;
+            if (mover_tx_event) mover_tx_result <= mover_tx_event_result;
 
             if (tx_commit_validation_active) begin : validate_staged_packet
                 logic selected_beat_valid;
@@ -1454,6 +1638,14 @@ module r5_packet_queue_provider #(
                     tx_commit_validation_beat <=
                         tx_commit_validation_beat + 1'b1;
                 end
+            end
+
+            if (mover_tx_write_enable) begin
+                tx_memory_write_enable <= 1'b1;
+                tx_memory_write_address <= PACKET_MEMORY_ADDR_BITS'(
+                    tx_memory_index(tx_tail, integer'(mover_tx_write_beat)));
+                tx_memory_write_bytes <= mover_tx_write_bytes;
+                tx_memory_write_data <= mover_tx_write_data;
             end
 
             if (rx_handshake && !rx_malformed_event) begin
@@ -1511,6 +1703,15 @@ module r5_packet_queue_provider #(
                 end else begin
                     tx_stage_token <= tx_stage_token + 1'b1;
                 end
+            end else if (mover_tx_commit) begin
+                tx_generation[tx_tail] <= active_generation;
+                tx_tail <= next_slot(tx_tail);
+                if (&tx_stage_token) begin
+                    fault_code <= 32'h0003_0001;
+                    fault_detail <= tx_stage_token;
+                end else begin
+                    tx_stage_token <= tx_stage_token + 1'b1;
+                end
             end else if (tx_cancel_success) begin
                 tx_stage_dirty <= 1'b0;
                 tx_stage_beats <= '0;
@@ -1547,7 +1748,7 @@ module r5_packet_queue_provider #(
                 end
             end
 
-            case ({rx_push_event, rx_pop_success})
+            case ({rx_push_event, rx_pop_success || mover_rx_pop})
                 2'b10: rx_count <= rx_count + 1'b1;
                 2'b01: begin
                     rx_count <= rx_count - 1'b1;
@@ -1556,7 +1757,7 @@ module r5_packet_queue_provider #(
                 2'b11: rx_head <= next_slot(rx_head);
                 default: ;
             endcase
-            case ({tx_commit_apply, tx_pop_event})
+            case ({tx_commit_apply || mover_tx_commit, tx_pop_event})
                 2'b10: tx_count <= tx_count + 1'b1;
                 2'b01: tx_count <= tx_count - 1'b1;
                 default: ;
@@ -1721,6 +1922,93 @@ module r5_packet_queue_provider #(
             end
         end
     end
+
+    generate
+        if (MOVER_ENABLE != 0) begin : gen_mover
+            r5_provider_mover #(
+                .DATA_BITS(MOVER_DATA_BITS),
+                .BEAT_BITS(BEAT_BITS),
+                .ENTRY_BYTES(PACKET_MEMORY_BYTES),
+                .STREAM_ID_BITS(STREAM_ID_BITS)
+            ) inst_mover (
+                .aclk(aclk), .aresetn(aresetn), .epoch(transport_epoch),
+                .rx_arm(mover_rx_arm_success), .rx_arm_address(mover_rx_address),
+                .rx_arm_capacity(mover_rx_capacity[12:0]),
+                .rx_arm_descriptor(mover_rx_descriptor),
+                .rx_armed(mover_rx_armed), .rx_busy(mover_rx_busy),
+                .rx_ready(rx_count != 0 && generation_ready()),
+                .rx_head_beats(7'(rx_beats[rx_head])), .rx_head_bytes(rx_bytes[rx_head]),
+                .rx_head_token(rx_token[rx_head]), .rx_head_generation(rx_generation[rx_head]),
+                .rx_read_enable(mover_rx_read_enable), .rx_read_beat(mover_rx_read_beat),
+                .rx_read_data(rx_memory_read_data), .rx_pop(mover_rx_pop),
+                .rx_event(mover_rx_event), .rx_event_result(mover_rx_event_result),
+                .tx_pull(mover_tx_pull_success), .tx_pull_address(mover_tx_address),
+                .tx_pull_completion(mover_tx_completion), .tx_pull_bytes(held_wdata[12:0]),
+                .tx_pull_id(held_wdata[16 +: STREAM_ID_BITS]),
+                .tx_pending(mover_tx_pending), .tx_busy(mover_tx_busy),
+                .tx_accept(mover_tx_accept),
+                .tx_space(tx_count != QUEUE_DEPTH), .tx_token(tx_stage_token),
+                .tx_write_enable(mover_tx_write_enable), .tx_write_beat(mover_tx_write_beat),
+                .tx_write_bytes(mover_tx_write_bytes), .tx_write_data(mover_tx_write_data),
+                .tx_commit(mover_tx_commit),
+                .tx_event(mover_tx_event), .tx_event_result(mover_tx_event_result),
+                .m_axi_awaddr(m_axi_mover_awaddr), .m_axi_awlen(m_axi_mover_awlen),
+                .m_axi_awsize(m_axi_mover_awsize), .m_axi_awburst(m_axi_mover_awburst),
+                .m_axi_awcache(m_axi_mover_awcache), .m_axi_awprot(m_axi_mover_awprot),
+                .m_axi_awvalid(m_axi_mover_awvalid), .m_axi_awready(m_axi_mover_awready),
+                .m_axi_wdata(m_axi_mover_wdata), .m_axi_wstrb(m_axi_mover_wstrb),
+                .m_axi_wlast(m_axi_mover_wlast), .m_axi_wvalid(m_axi_mover_wvalid),
+                .m_axi_wready(m_axi_mover_wready),
+                .m_axi_bresp(m_axi_mover_bresp), .m_axi_bvalid(m_axi_mover_bvalid),
+                .m_axi_bready(m_axi_mover_bready),
+                .m_axi_araddr(m_axi_mover_araddr), .m_axi_arlen(m_axi_mover_arlen),
+                .m_axi_arsize(m_axi_mover_arsize), .m_axi_arburst(m_axi_mover_arburst),
+                .m_axi_arcache(m_axi_mover_arcache), .m_axi_arprot(m_axi_mover_arprot),
+                .m_axi_arvalid(m_axi_mover_arvalid), .m_axi_arready(m_axi_mover_arready),
+                .m_axi_rdata(m_axi_mover_rdata), .m_axi_rresp(m_axi_mover_rresp),
+                .m_axi_rlast(m_axi_mover_rlast), .m_axi_rvalid(m_axi_mover_rvalid),
+                .m_axi_rready(m_axi_mover_rready)
+            );
+        end else begin : gen_no_mover
+            assign mover_rx_armed = 1'b0;
+            assign mover_rx_busy = 1'b0;
+            assign mover_rx_read_enable = 1'b0;
+            assign mover_rx_read_beat = '0;
+            assign mover_rx_pop = 1'b0;
+            assign mover_rx_event = 1'b0;
+            assign mover_rx_event_result = '0;
+            assign mover_tx_pending = 1'b0;
+            assign mover_tx_busy = 1'b0;
+            assign mover_tx_accept = 1'b0;
+            assign mover_tx_write_enable = 1'b0;
+            assign mover_tx_write_beat = '0;
+            assign mover_tx_write_bytes = '0;
+            assign mover_tx_write_data = '0;
+            assign mover_tx_commit = 1'b0;
+            assign mover_tx_event = 1'b0;
+            assign mover_tx_event_result = '0;
+            assign m_axi_mover_awaddr = '0;
+            assign m_axi_mover_awlen = '0;
+            assign m_axi_mover_awsize = '0;
+            assign m_axi_mover_awburst = '0;
+            assign m_axi_mover_awcache = '0;
+            assign m_axi_mover_awprot = '0;
+            assign m_axi_mover_awvalid = 1'b0;
+            assign m_axi_mover_wdata = '0;
+            assign m_axi_mover_wstrb = '0;
+            assign m_axi_mover_wlast = 1'b0;
+            assign m_axi_mover_wvalid = 1'b0;
+            assign m_axi_mover_bready = 1'b1;
+            assign m_axi_mover_araddr = '0;
+            assign m_axi_mover_arlen = '0;
+            assign m_axi_mover_arsize = '0;
+            assign m_axi_mover_arburst = '0;
+            assign m_axi_mover_arcache = '0;
+            assign m_axi_mover_arprot = '0;
+            assign m_axi_mover_arvalid = 1'b0;
+            assign m_axi_mover_rready = 1'b1;
+        end
+    endgenerate
 
 `ifndef SYNTHESIS
     initial begin

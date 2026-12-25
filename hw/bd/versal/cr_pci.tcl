@@ -56,6 +56,9 @@ proc cr_bd_design_static { parentCell } {
   set r5_direct_enabled [expr {
     [info exists cnfg(en_rpu_direct_ctrl)] && $cnfg(en_rpu_direct_ctrl) eq 1
   }]
+  set r5_mover_enabled [expr {
+    [info exists cnfg(en_v80_r5_provider_mover)] && $cnfg(en_v80_r5_provider_mover) eq 1
+  }]
 
   # DDR4 and its NoC route are needed INDEPENDENTLY by two consumers: the AMC
   # (R5 code at 0x4000_0000 + shared memory at 0x0010_0000) and the APU (Linux
@@ -206,6 +209,28 @@ proc cr_bd_design_static { parentCell } {
     ] $r5_direct
   }
 
+  if {$r5_mover_enabled} {
+    # R5 provider packet mover: a shell AXI4 master into CIPS S_AXI_LPD, which
+    # reaches only the R5_0 TCM and OCM segments assigned below.
+    set r5_mover [ create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:aximm_rtl:1.0 r5_mover ]
+    set_property -dict [ list \
+      CONFIG.ADDR_WIDTH {32} \
+      CONFIG.DATA_WIDTH {128} \
+      CONFIG.PROTOCOL {AXI4} \
+      CONFIG.ID_WIDTH {0} \
+      CONFIG.HAS_BURST {1} \
+      CONFIG.HAS_CACHE {1} \
+      CONFIG.HAS_PROT {1} \
+      CONFIG.HAS_LOCK {0} \
+      CONFIG.HAS_QOS {0} \
+      CONFIG.HAS_REGION {0} \
+      CONFIG.HAS_WSTRB {1} \
+      CONFIG.HAS_BRESP {1} \
+      CONFIG.HAS_RRESP {1} \
+      CONFIG.READ_WRITE_MODE {READ_WRITE} \
+    ] $r5_mover
+  }
+
   # Debug Hub IP control
   set axi_debug_hub [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 axi_debug_hub ]
   set_property -dict [ list \
@@ -270,6 +295,9 @@ proc cr_bd_design_static { parentCell } {
   }
   if {$r5_direct_enabled} {
     append xclk_busif ":r5_direct"
+  }
+  if {$r5_mover_enabled} {
+    append xclk_busif ":r5_mover"
   }
   set_property -dict [ list \
     CONFIG.ASSOCIATED_BUSIF $xclk_busif \
@@ -798,6 +826,10 @@ proc cr_bd_design_static { parentCell } {
     # The provider uses M_AXI_LPD. Disable the unused LPD NoC master in
     # provider-only builds, but retain it when AMC consumes LPD_AXI_NOC_0.
     dict set r5_ps_pmc_config PS_USE_NOC_LPD_AXI0 [expr {$amc_enabled ? 1 : 0}]
+    if {$r5_mover_enabled} {
+      dict set r5_ps_pmc_config PS_USE_S_AXI_LPD 1
+      dict set r5_ps_pmc_config PS_S_AXI_LPD_DATA_WIDTH 128
+    }
     set_property -dict [list \
       CONFIG.PS_PMC_CONFIG $r5_ps_pmc_config \
       CONFIG.PS_PMC_CONFIG_APPLIED {1} \
@@ -824,6 +856,15 @@ proc cr_bd_design_static { parentCell } {
         CONFIG.NUM_MI {1} \
         CONFIG.NUM_CLKS {2} \
       ] $r5_direct_clock_converter
+    }
+    if {$r5_mover_enabled} {
+      # AXI4 to AXI4 at one width: the SmartConnect crosses clocks and keeps bursts.
+      set r5_mover_clock_converter [ create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 r5_mover_clock_converter ]
+      set_property -dict [list \
+        CONFIG.NUM_SI {1} \
+        CONFIG.NUM_MI {1} \
+        CONFIG.NUM_CLKS {2} \
+      ] $r5_mover_clock_converter
     }
     set r5_scratch_ctrl [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_bram_ctrl:4.1 r5_scratch_ctrl ]
     set_property -dict [list \
@@ -1166,6 +1207,10 @@ proc cr_bd_design_static { parentCell } {
       connect_bd_intf_net [get_bd_intf_pins r5_scratch_interconnect/M02_AXI] [get_bd_intf_pins r5_direct_clock_converter/S00_AXI]
       connect_bd_intf_net [get_bd_intf_pins r5_direct_clock_converter/M00_AXI] [get_bd_intf_ports r5_direct]
     }
+    if {$r5_mover_enabled} {
+      connect_bd_intf_net [get_bd_intf_ports r5_mover] [get_bd_intf_pins r5_mover_clock_converter/S00_AXI]
+      connect_bd_intf_net [get_bd_intf_pins r5_mover_clock_converter/M00_AXI] [get_bd_intf_pins versal_cips_0/S_AXI_LPD]
+    }
   }
 ########################################################################################################
 # Create port connections
@@ -1252,6 +1297,12 @@ proc cr_bd_design_static { parentCell } {
       connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins r5_direct_clock_converter/aclk]
       connect_bd_net [get_bd_pins clk_wiz_0/clk_out1] [get_bd_pins r5_direct_clock_converter/aclk1]
       connect_bd_net [get_bd_pins proc_sys_reset_r5/peripheral_aresetn] [get_bd_pins r5_direct_clock_converter/aresetn]
+    }
+    if {$r5_mover_enabled} {
+      connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins versal_cips_0/s_axi_lpd_aclk]
+      connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins r5_mover_clock_converter/aclk]
+      connect_bd_net [get_bd_pins clk_wiz_0/clk_out1] [get_bd_pins r5_mover_clock_converter/aclk1]
+      connect_bd_net [get_bd_pins proc_sys_reset_r5/peripheral_aresetn] [get_bd_pins r5_mover_clock_converter/aresetn]
     }
   }
 
@@ -1372,6 +1423,26 @@ proc cr_bd_design_static { parentCell } {
         -range $cnfg(v80_rpu_direct_bytes) \
         -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_LPD] \
         [get_bd_addr_segs r5_direct/Reg] -force
+    }
+    if {$r5_mover_enabled} {
+      # The mover sees the R5_0 TCM global window and OCM, nothing else. The
+      # segment query form does not work on an external port's space, so match
+      # the names over all segments (as cr_aved_mgmt.tcl does for OCM).
+      foreach {pattern offset range} {
+        *versal_cips_0/S_AXI_LPD*tcm_ram_global* 0xFFE00000 256K
+        *versal_cips_0/S_AXI_LPD*ocm_ram* 0xFFFC0000 256K
+      } {
+        set mover_segment ""
+        foreach segment [get_bd_addr_segs] {
+          if {[string match -nocase $pattern $segment]} { set mover_segment $segment; break }
+        }
+        if {$mover_segment eq ""} {
+          error "R5 provider mover: no address segment matches $pattern"
+        }
+        assign_bd_address -offset $offset -range $range \
+          -target_address_space [get_bd_addr_spaces r5_mover] \
+          [get_bd_addr_segs $mover_segment] -force
+      }
     }
   }
   

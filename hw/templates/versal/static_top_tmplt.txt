@@ -53,6 +53,10 @@ module static_top (
     // Clock-converted R5 direct control window
     AXI4L.m                                 m_axi_r5_direct,
 {% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+    // R5 provider packet mover into CIPS S_AXI_LPD
+    AXI4.s                                  s_axi_r5_mover,
+{% endif %}
 
     // AXI debug hub control
     AXI4.m                                  m_axi_debug_hub,
@@ -329,6 +333,38 @@ module static_top (
         .r5_direct_wready(m_axi_r5_direct.wready),
         .r5_direct_wstrb(m_axi_r5_direct.wstrb),
         .r5_direct_wvalid(m_axi_r5_direct.wvalid),
+{% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+        // R5 provider packet mover
+        .r5_mover_awaddr(s_axi_r5_mover.awaddr),
+        .r5_mover_awlen(s_axi_r5_mover.awlen),
+        .r5_mover_awsize(s_axi_r5_mover.awsize),
+        .r5_mover_awburst(s_axi_r5_mover.awburst),
+        .r5_mover_awcache(s_axi_r5_mover.awcache),
+        .r5_mover_awprot(s_axi_r5_mover.awprot),
+        .r5_mover_awvalid(s_axi_r5_mover.awvalid),
+        .r5_mover_awready(s_axi_r5_mover.awready),
+        .r5_mover_wdata(s_axi_r5_mover.wdata),
+        .r5_mover_wstrb(s_axi_r5_mover.wstrb),
+        .r5_mover_wlast(s_axi_r5_mover.wlast),
+        .r5_mover_wvalid(s_axi_r5_mover.wvalid),
+        .r5_mover_wready(s_axi_r5_mover.wready),
+        .r5_mover_bresp(s_axi_r5_mover.bresp),
+        .r5_mover_bvalid(s_axi_r5_mover.bvalid),
+        .r5_mover_bready(s_axi_r5_mover.bready),
+        .r5_mover_araddr(s_axi_r5_mover.araddr),
+        .r5_mover_arlen(s_axi_r5_mover.arlen),
+        .r5_mover_arsize(s_axi_r5_mover.arsize),
+        .r5_mover_arburst(s_axi_r5_mover.arburst),
+        .r5_mover_arcache(s_axi_r5_mover.arcache),
+        .r5_mover_arprot(s_axi_r5_mover.arprot),
+        .r5_mover_arvalid(s_axi_r5_mover.arvalid),
+        .r5_mover_arready(s_axi_r5_mover.arready),
+        .r5_mover_rdata(s_axi_r5_mover.rdata),
+        .r5_mover_rresp(s_axi_r5_mover.rresp),
+        .r5_mover_rlast(s_axi_r5_mover.rlast),
+        .r5_mover_rvalid(s_axi_r5_mover.rvalid),
+        .r5_mover_rready(s_axi_r5_mover.rready),
 {% endif %}
 
         // Shell configuration & control

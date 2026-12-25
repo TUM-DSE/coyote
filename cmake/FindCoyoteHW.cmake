@@ -335,6 +335,10 @@ set(EN_RPU_DIRECT_CTRL 0 CACHE STRING "Enable the direct R5 control window onto 
 set(V80_RPU_DIRECT_BASE 2147614720) # 0x80020000
 set(V80_RPU_DIRECT_BYTES 8192)
 
+# PL packet mover in the R5 provider: CIPS S_AXI_LPD lets the provider write received packets
+# into, and read transmit packets from, R5_0 TCM or OCM.
+set(EN_V80_R5_PROVIDER_MOVER 0 CACHE STRING "Enable the R5 provider packet mover into R5 TCM and OCM")
+
 # Clock uncertainty for HLS synthesis; default 27% since HLS estimates can be different from the actual PnR
 # Therefore, HLS synthesis should always be performed conservatively, with a higher clock uncertainty
 set(HLS_CLOCK_UNCERTAINTY "27" CACHE STRING "HLS synthesis clock uncertainty [%]")
@@ -1088,6 +1092,24 @@ macro(validation_checks_hw)
         endif()
         if(BUILD_APP)
             message(FATAL_ERROR "EN_RPU_DIRECT_CTRL belongs to static/shell builds")
+        endif()
+    endif()
+
+    if(NOT EN_V80_R5_PROVIDER_MOVER MATCHES "^[01]$")
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER must be 0 or 1")
+    endif()
+    if(EN_V80_R5_PROVIDER_MOVER)
+        if(NOT EN_V80_R5_PROVIDER OR NOT FDEV_NAME STREQUAL "v80")
+            message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER requires FDEV_NAME=v80 and EN_V80_R5_PROVIDER=1")
+        endif()
+        if(BUILD_STATIC AND NOT EN_V80_R5_PLATFORM)
+            message(FATAL_ERROR "The static build of EN_V80_R5_PROVIDER_MOVER requires EN_V80_R5_PLATFORM=1")
+        endif()
+        if(EN_AMC)
+            message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER and EN_AMC both use S_AXI_LPD")
+        endif()
+        if(BUILD_APP)
+            message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER belongs to static/shell builds")
         endif()
     endif()
 

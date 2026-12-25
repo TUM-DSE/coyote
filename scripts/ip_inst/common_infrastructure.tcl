@@ -62,14 +62,22 @@ if {$cfg(fpga_arch) eq "ultrascale_plus"} {
     create_ip -name axi_clock_converter -vendor xilinx.com -library ip -version 2.1 -module_name axil_clock_converter
     set_property -dict [list CONFIG.PROTOCOL {AXI4LITE} CONFIG.ADDR_WIDTH {64} CONFIG.DATA_WIDTH {64} CONFIG.ID_WIDTH {0} CONFIG.AWUSER_WIDTH {0} CONFIG.ARUSER_WIDTH {0} CONFIG.RUSER_WIDTH {0} CONFIG.WUSER_WIDTH {0} CONFIG.BUSER_WIDTH {0}] [get_ips axil_clock_converter]
 } elseif {$cfg(fpga_arch) eq "versal"} {
-    # On Versal devices, a SmartConnect IP is used; however, it must be instantiated inside a BD
-    proc create_axil_clock_converter_bd_versal {bd_name addr_width data_width s_clock_mhz m_clock_mhz} {
+    # On Versal devices, a SmartConnect IP is used; however, it must be instantiated inside a BD.
+    # The AXI4 form carries bursts without IDs, lock, QoS or region.
+    proc create_axil_clock_converter_bd_versal {bd_name addr_width data_width s_clock_mhz m_clock_mhz {protocol AXI4LITE}} {
         create_bd_design $bd_name
         current_bd_design $bd_name
 
+        set burst_properties {}
+        if {$protocol eq "AXI4"} {
+            set burst_properties [list \
+                CONFIG.HAS_BURST {1} CONFIG.HAS_CACHE {1} CONFIG.HAS_PROT {1} \
+                CONFIG.HAS_LOCK {0} CONFIG.HAS_QOS {0} CONFIG.HAS_REGION {0}]
+        }
+
         create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:aximm_rtl:1.0 s_axi
-        set_property -dict [list \
-            CONFIG.PROTOCOL {AXI4LITE} \
+        set_property -dict [concat [list \
+            CONFIG.PROTOCOL $protocol \
             CONFIG.ADDR_WIDTH $addr_width \
             CONFIG.DATA_WIDTH $data_width \
             CONFIG.ID_WIDTH {0} \
@@ -78,14 +86,14 @@ if {$cfg(fpga_arch) eq "ultrascale_plus"} {
             CONFIG.WUSER_WIDTH {0} \
             CONFIG.RUSER_WIDTH {0} \
             CONFIG.BUSER_WIDTH {0} \
-        ] [get_bd_intf_ports s_axi]
+        ] $burst_properties] [get_bd_intf_ports s_axi]
 
         create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 m_axi
-        set_property -dict [list \
-            CONFIG.PROTOCOL {AXI4LITE} \
+        set_property -dict [concat [list \
+            CONFIG.PROTOCOL $protocol \
             CONFIG.ADDR_WIDTH $addr_width \
             CONFIG.DATA_WIDTH $data_width \
-        ] [get_bd_intf_ports m_axi]
+        ] $burst_properties] [get_bd_intf_ports m_axi]
 
         create_bd_port -dir I -type rst s_axi_aresetn
         create_bd_port -dir I -type rst m_axi_aresetn
@@ -129,6 +137,9 @@ if {$cfg(fpga_arch) eq "ultrascale_plus"} {
     create_axil_clock_converter_bd_versal axil_clock_converter 64 64 $cfg(aclk_f) $cfg(uclk_f)
     if {[info exists cfg(en_v80_r5_provider)] && $cfg(en_v80_r5_provider) eq 1} {
         create_axil_clock_converter_bd_versal axil_clock_converter_32 32 32 $cfg(sclk_f) $cfg(aclk_f)
+    }
+    if {[info exists cfg(en_v80_r5_provider_mover)] && $cfg(en_v80_r5_provider_mover) eq 1} {
+        create_axil_clock_converter_bd_versal axi_clock_converter_r5_mover 32 128 $cfg(aclk_f) $cfg(sclk_f) AXI4
     }
 } else {
     puts "ERROR: Unsupported FPGA architecture: $cfg(fpga_arch)"

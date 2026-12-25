@@ -206,6 +206,7 @@ set cfg(v80_r5_provider_endpoint) ${V80_R5_PROVIDER_ENDPOINT_ID}
 set cfg(en_rpu_direct_ctrl)      ${EN_RPU_DIRECT_CTRL}
 set cfg(v80_rpu_direct_base)      ${V80_RPU_DIRECT_BASE}
 set cfg(v80_rpu_direct_bytes)     ${V80_RPU_DIRECT_BYTES}
+set cfg(en_v80_r5_provider_mover) ${EN_V80_R5_PROVIDER_MOVER}
 set cfg(n_card_axi)             ${N_CARD_AXI}
 set cfg(mult_card_axi)          ${MULT_CARD_AXI}
 set cfg(n_rdma_axi)             ${N_RDMA_AXI}

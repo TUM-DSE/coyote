@@ -43,6 +43,9 @@ module design_dynamic_top #(
 {% if cnfg.en_rpu_direct_ctrl %}
     AXI4L.s                                     s_axi_r5_direct,
 {% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+    AXI4.m                                      m_axi_r5_mover,
+{% endif %}
 {% if cnfg.en_external_dynamic_service_control %}
     // Optional resident-service control (already in the service clock domain)
     AXI4L.s                                     s_axi_service_ctrl,
@@ -1804,6 +1807,9 @@ module design_dynamic_top #(
 
     r5_coprocessor_provider_stack #(
         .QUEUE_DEPTH({{ cnfg.v80_r5_provider_depth | default(4, true) }}),
+{% if cnfg.en_v80_r5_provider_mover %}
+        .MOVER_ENABLE(1),
+{% endif %}
         .MAX_PACKET_BEATS({{ cnfg.v80_r5_provider_max_beats | default(64, true) }})
     ) inst_r5_provider (
         .aclk(aclk), .aresetn(aresetn), .application_decoupled(decouple_r5_provider[0]),
@@ -1870,8 +1876,48 @@ module design_dynamic_top #(
         .status_bound(r5_status_bound), .status_ready(r5_status_ready),
         .status_fault(r5_status_fault), .status_quiesced(r5_status_quiesced),
         .status_idle(r5_status_idle), .status_state(r5_status_state),
-        .status_endpoint(r5_status_endpoint), .status_generation(r5_status_generation)
+        .status_endpoint(r5_status_endpoint), .status_generation(r5_status_generation){% if cnfg.en_v80_r5_provider_mover %},
+        .m_axi_mover_awaddr(m_axi_r5_mover.awaddr),
+        .m_axi_mover_awlen(m_axi_r5_mover.awlen),
+        .m_axi_mover_awsize(m_axi_r5_mover.awsize),
+        .m_axi_mover_awburst(m_axi_r5_mover.awburst),
+        .m_axi_mover_awcache(m_axi_r5_mover.awcache),
+        .m_axi_mover_awprot(m_axi_r5_mover.awprot),
+        .m_axi_mover_awvalid(m_axi_r5_mover.awvalid),
+        .m_axi_mover_awready(m_axi_r5_mover.awready),
+        .m_axi_mover_wdata(m_axi_r5_mover.wdata),
+        .m_axi_mover_wstrb(m_axi_r5_mover.wstrb),
+        .m_axi_mover_wlast(m_axi_r5_mover.wlast),
+        .m_axi_mover_wvalid(m_axi_r5_mover.wvalid),
+        .m_axi_mover_wready(m_axi_r5_mover.wready),
+        .m_axi_mover_bresp(m_axi_r5_mover.bresp),
+        .m_axi_mover_bvalid(m_axi_r5_mover.bvalid),
+        .m_axi_mover_bready(m_axi_r5_mover.bready),
+        .m_axi_mover_araddr(m_axi_r5_mover.araddr),
+        .m_axi_mover_arlen(m_axi_r5_mover.arlen),
+        .m_axi_mover_arsize(m_axi_r5_mover.arsize),
+        .m_axi_mover_arburst(m_axi_r5_mover.arburst),
+        .m_axi_mover_arcache(m_axi_r5_mover.arcache),
+        .m_axi_mover_arprot(m_axi_r5_mover.arprot),
+        .m_axi_mover_arvalid(m_axi_r5_mover.arvalid),
+        .m_axi_mover_arready(m_axi_r5_mover.arready),
+        .m_axi_mover_rdata(m_axi_r5_mover.rdata),
+        .m_axi_mover_rresp(m_axi_r5_mover.rresp),
+        .m_axi_mover_rlast(m_axi_r5_mover.rlast),
+        .m_axi_mover_rvalid(m_axi_r5_mover.rvalid),
+        .m_axi_mover_rready(m_axi_r5_mover.rready){% endif %}
+
     );
+{% if cnfg.en_v80_r5_provider_mover %}
+    assign m_axi_r5_mover.awid = '0;
+    assign m_axi_r5_mover.awlock = '0;
+    assign m_axi_r5_mover.awqos = '0;
+    assign m_axi_r5_mover.awregion = '0;
+    assign m_axi_r5_mover.arid = '0;
+    assign m_axi_r5_mover.arlock = '0;
+    assign m_axi_r5_mover.arqos = '0;
+    assign m_axi_r5_mover.arregion = '0;
+{% endif %}
 {% if cnfg.en_rpu_direct_ctrl %}
     assign axi_coprocessor_mailbox[0].awqos = '0;
     assign axi_coprocessor_mailbox[0].awregion = '0;

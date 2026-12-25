@@ -108,8 +108,49 @@ features. Bit 31 marks the word as a feature word; an older provider returns
   packet, set when any data bit of that beat is nonzero. A beat whose bit is clear
   reads as zero, so firmware may zero-fill it instead of reading it.
 
+* Bit 2, packet mover (``EN_V80_R5_PROVIDER_MOVER=1``, see below).
+
 Base-protocol firmware does not read or write these registers and behaves as
 before.
+
+Packet mover
+------------
+
+The optional ``EN_V80_R5_PROVIDER_MOVER=1`` option (requires
+``EN_V80_R5_PROVIDER=1``; the static build also requires ``EN_V80_R5_PLATFORM=1``)
+lets the provider copy packets to and from R5 memory itself, so firmware moves no
+packet word over the register window. The static block design enables CIPS
+``S_AXI_LPD`` (128-bit, on the 250 MHz R5 LPD clock) behind a clock-converting
+SmartConnect. Its only targets are the R5_0 TCM global window (``0xffe00000``,
+256 KiB) and OCM (``0xfffc0000``, 256 KiB). The shell crosses the provider's
+128-bit AXI4 master from ``aclk`` to ``xclk``. It cannot be combined with
+``EN_AMC``, which uses the same port.
+
+Registers ``0x01c0``-``0x01dc`` (``CYT_REG_MOVER_*``) hold the receive buffer,
+capacity and descriptor addresses, the transmit source and completion addresses,
+the receive arm, the transmit doorbell (bytes in bits 12:0, stream identity in
+bits 21:16) and a status word. Addresses are bus addresses (TCM global or OCM)
+aligned to 16 bytes.
+
+* Receive: an arm allows one push. When the head packet is complete, the mover
+  writes its bytes to the buffer, then the descriptor (bytes, beats, generation,
+  one ``id | last << 6`` byte per beat), and, after all write responses, the
+  nonzero packet token at descriptor offset 0. The packet is popped when that
+  write completes. A packet larger than the capacity is described but neither
+  copied nor popped.
+* Transmit: the doorbell is checked like a commit. The mover waits for a free
+  slot, reads the bytes, fills keep, identity and ``last`` from the length,
+  zeroes the bytes past the end, commits, and writes
+  ``0x80000000 | token[15:0] << 8 | result`` to the completion word.
+* A pull rung before an arm finishes before the push starts, so one buffer can
+  serve both directions. An epoch change cancels the arm; a running transfer
+  drains without publishing. Register staging and ``RX_POP`` answer ``BUSY``
+  while the mover owns the queue, and the quiesce acknowledgement waits for it.
+
+The firmware library uses the mover when the feature is present and the
+transport can translate buffer addresses (``bus_address``). Its send then
+returns once the doorbell is posted and reports the pull's result with the next
+send; the buffer must not change before the next send or receive returns.
 
 Build flow
 ----------

@@ -196,6 +196,38 @@ module shell_top (
     (* io_buffer_type = "none" *) input  logic[3:0]                         s_axi_r5_direct_wstrb,
     (* io_buffer_type = "none" *) input  logic                              s_axi_r5_direct_wvalid,
 {% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+    // R5 provider packet mover into the persistent static layer (S_AXI_LPD)
+    (* io_buffer_type = "none" *) output logic[31:0]                             m_axi_r5_mover_awaddr,
+    (* io_buffer_type = "none" *) output logic[7:0]                              m_axi_r5_mover_awlen,
+    (* io_buffer_type = "none" *) output logic[2:0]                              m_axi_r5_mover_awsize,
+    (* io_buffer_type = "none" *) output logic[1:0]                              m_axi_r5_mover_awburst,
+    (* io_buffer_type = "none" *) output logic[3:0]                              m_axi_r5_mover_awcache,
+    (* io_buffer_type = "none" *) output logic[2:0]                              m_axi_r5_mover_awprot,
+    (* io_buffer_type = "none" *) output logic                                   m_axi_r5_mover_awvalid,
+    (* io_buffer_type = "none" *) input  logic                                   m_axi_r5_mover_awready,
+    (* io_buffer_type = "none" *) output logic[127:0]                            m_axi_r5_mover_wdata,
+    (* io_buffer_type = "none" *) output logic[15:0]                             m_axi_r5_mover_wstrb,
+    (* io_buffer_type = "none" *) output logic                                   m_axi_r5_mover_wlast,
+    (* io_buffer_type = "none" *) output logic                                   m_axi_r5_mover_wvalid,
+    (* io_buffer_type = "none" *) input  logic                                   m_axi_r5_mover_wready,
+    (* io_buffer_type = "none" *) input  logic[1:0]                              m_axi_r5_mover_bresp,
+    (* io_buffer_type = "none" *) input  logic                                   m_axi_r5_mover_bvalid,
+    (* io_buffer_type = "none" *) output logic                                   m_axi_r5_mover_bready,
+    (* io_buffer_type = "none" *) output logic[31:0]                             m_axi_r5_mover_araddr,
+    (* io_buffer_type = "none" *) output logic[7:0]                              m_axi_r5_mover_arlen,
+    (* io_buffer_type = "none" *) output logic[2:0]                              m_axi_r5_mover_arsize,
+    (* io_buffer_type = "none" *) output logic[1:0]                              m_axi_r5_mover_arburst,
+    (* io_buffer_type = "none" *) output logic[3:0]                              m_axi_r5_mover_arcache,
+    (* io_buffer_type = "none" *) output logic[2:0]                              m_axi_r5_mover_arprot,
+    (* io_buffer_type = "none" *) output logic                                   m_axi_r5_mover_arvalid,
+    (* io_buffer_type = "none" *) input  logic                                   m_axi_r5_mover_arready,
+    (* io_buffer_type = "none" *) input  logic[127:0]                            m_axi_r5_mover_rdata,
+    (* io_buffer_type = "none" *) input  logic[1:0]                              m_axi_r5_mover_rresp,
+    (* io_buffer_type = "none" *) input  logic                                   m_axi_r5_mover_rlast,
+    (* io_buffer_type = "none" *) input  logic                                   m_axi_r5_mover_rvalid,
+    (* io_buffer_type = "none" *) output logic                                   m_axi_r5_mover_rready,
+{% endif %}
 
     // AXIS
     {% for i in range(0, cnfg.n_schan) %}
@@ -596,6 +628,73 @@ module shell_top (
         .s_aclk(xclk), .s_aresetn(xresetn),
         .m_aclk(aclk), .m_aresetn(aresetn),
         .s_axi(axi_r5_direct_xclk), .m_axi(axi_r5_direct)
+    );
+{% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+    // R5 provider packet mover, crossed from the shell clock to the static clock.
+    AXI4 #(.AXI4_ADDR_BITS(32), .AXI4_DATA_BITS(128), .AXI4_ID_BITS(1)) axi_r5_mover ();
+
+    axi_clock_converter_r5_mover inst_r5_mover_ccross (
+        .s_axi_aclk(aclk), .s_axi_aresetn(aresetn),
+        .m_axi_aclk(xclk), .m_axi_aresetn(xresetn),
+        .s_axi_awaddr(axi_r5_mover.awaddr),
+        .s_axi_awlen(axi_r5_mover.awlen),
+        .s_axi_awsize(axi_r5_mover.awsize),
+        .s_axi_awburst(axi_r5_mover.awburst),
+        .s_axi_awcache(axi_r5_mover.awcache),
+        .s_axi_awprot(axi_r5_mover.awprot),
+        .s_axi_awvalid(axi_r5_mover.awvalid),
+        .s_axi_awready(axi_r5_mover.awready),
+        .s_axi_wdata(axi_r5_mover.wdata),
+        .s_axi_wstrb(axi_r5_mover.wstrb),
+        .s_axi_wlast(axi_r5_mover.wlast),
+        .s_axi_wvalid(axi_r5_mover.wvalid),
+        .s_axi_wready(axi_r5_mover.wready),
+        .s_axi_bresp(axi_r5_mover.bresp),
+        .s_axi_bvalid(axi_r5_mover.bvalid),
+        .s_axi_bready(axi_r5_mover.bready),
+        .s_axi_araddr(axi_r5_mover.araddr),
+        .s_axi_arlen(axi_r5_mover.arlen),
+        .s_axi_arsize(axi_r5_mover.arsize),
+        .s_axi_arburst(axi_r5_mover.arburst),
+        .s_axi_arcache(axi_r5_mover.arcache),
+        .s_axi_arprot(axi_r5_mover.arprot),
+        .s_axi_arvalid(axi_r5_mover.arvalid),
+        .s_axi_arready(axi_r5_mover.arready),
+        .s_axi_rdata(axi_r5_mover.rdata),
+        .s_axi_rresp(axi_r5_mover.rresp),
+        .s_axi_rlast(axi_r5_mover.rlast),
+        .s_axi_rvalid(axi_r5_mover.rvalid),
+        .s_axi_rready(axi_r5_mover.rready),
+        .m_axi_awaddr(m_axi_r5_mover_awaddr),
+        .m_axi_awlen(m_axi_r5_mover_awlen),
+        .m_axi_awsize(m_axi_r5_mover_awsize),
+        .m_axi_awburst(m_axi_r5_mover_awburst),
+        .m_axi_awcache(m_axi_r5_mover_awcache),
+        .m_axi_awprot(m_axi_r5_mover_awprot),
+        .m_axi_awvalid(m_axi_r5_mover_awvalid),
+        .m_axi_awready(m_axi_r5_mover_awready),
+        .m_axi_wdata(m_axi_r5_mover_wdata),
+        .m_axi_wstrb(m_axi_r5_mover_wstrb),
+        .m_axi_wlast(m_axi_r5_mover_wlast),
+        .m_axi_wvalid(m_axi_r5_mover_wvalid),
+        .m_axi_wready(m_axi_r5_mover_wready),
+        .m_axi_bresp(m_axi_r5_mover_bresp),
+        .m_axi_bvalid(m_axi_r5_mover_bvalid),
+        .m_axi_bready(m_axi_r5_mover_bready),
+        .m_axi_araddr(m_axi_r5_mover_araddr),
+        .m_axi_arlen(m_axi_r5_mover_arlen),
+        .m_axi_arsize(m_axi_r5_mover_arsize),
+        .m_axi_arburst(m_axi_r5_mover_arburst),
+        .m_axi_arcache(m_axi_r5_mover_arcache),
+        .m_axi_arprot(m_axi_r5_mover_arprot),
+        .m_axi_arvalid(m_axi_r5_mover_arvalid),
+        .m_axi_arready(m_axi_r5_mover_arready),
+        .m_axi_rdata(m_axi_r5_mover_rdata),
+        .m_axi_rresp(m_axi_r5_mover_rresp),
+        .m_axi_rlast(m_axi_r5_mover_rlast),
+        .m_axi_rvalid(m_axi_r5_mover_rvalid),
+        .m_axi_rready(m_axi_r5_mover_rready)
     );
 {% endif %}
 {% if cnfg.en_external_dynamic_service_control or cnfg.en_v80_r5_provider %}
@@ -1997,6 +2096,9 @@ module shell_top (
         .s_axi_r5_provider(axi_r5_provider),
 {% if cnfg.en_rpu_direct_ctrl %}
         .s_axi_r5_direct(axi_r5_direct),
+{% endif %}
+{% if cnfg.en_v80_r5_provider_mover %}
+        .m_axi_r5_mover(axi_r5_mover),
 {% endif %}
         .s_axi_coprocessor_ctrl(axi_coprocessor_ctrl),
 {% endif %}
