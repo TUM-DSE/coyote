@@ -174,6 +174,8 @@ module r5_packet_queue_provider #(
     localparam logic [15:0] REG_RX_POP = 16'h0114;
     localparam logic [15:0] REG_RX_DROPPED = 16'h0118;
     localparam logic [15:0] REG_RX_MALFORMED = 16'h011c;
+    localparam logic [15:0] REG_RX_NONZERO_BEATS_LO = 16'h0120;
+    localparam logic [15:0] REG_RX_NONZERO_BEATS_HI = 16'h0124;
 
     localparam logic [15:0] REG_TX_STATUS = 16'h0140;
     localparam logic [15:0] REG_TX_TOKEN = 16'h0144;
@@ -181,6 +183,11 @@ module r5_packet_queue_provider #(
     localparam logic [15:0] REG_TX_COMMIT = 16'h014c;
     localparam logic [15:0] REG_TX_CANCEL = 16'h0150;
     localparam logic [15:0] REG_TX_REJECTED = 16'h0154;
+    localparam logic [15:0] REG_PROVIDER_FEATURES = 16'h0158;
+    localparam logic [15:0] REG_TX_DEFAULTS = 16'h015c;
+    // Bit 8 enables stage defaults; bits [STREAM_ID_BITS-1:0] carry the default stream ID.
+    localparam logic [31:0] TX_DEFAULTS_WRITE_MASK =
+        32'h0000_0100 | ((32'd1 << STREAM_ID_BITS) - 32'd1);
 
     localparam logic [15:0] REG_MMIO_STATUS = 16'h0180;
     localparam logic [15:0] REG_MMIO_TOKEN = 16'h0184;
@@ -229,6 +236,10 @@ module r5_packet_queue_provider #(
     logic [PACKET_BEAT_COUNT_BITS-1:0] rx_beats [0:QUEUE_DEPTH-1];
     (* ram_style = "registers" *)
     logic [12:0] rx_bytes [0:QUEUE_DEPTH-1];
+    // Per-beat occupancy of the receive packet memory, indexed like that memory.
+    // A beat is marked when any of its data bits is nonzero.
+    (* ram_style = "registers" *)
+    logic rx_beat_nonzero [0:TX_MEMORY_DEPTH-1];
 
     // Register the complete byte-memory command before it reaches BRAM pins.
     // AXI-Lite serializes staging writes through their response, so this extra
@@ -294,6 +305,13 @@ module r5_packet_queue_provider #(
     logic [GENERATION_BITS-1:0] tx_output_generation;
     logic [PACKET_BEAT_COUNT_BITS-1:0] tx_stage_beats;
     logic tx_stage_dirty;
+    // A defaults stage fills unwritten lanes, keep words and attributes at commit.
+    logic tx_stage_defaults;
+    logic [STREAM_ID_BITS-1:0] tx_stage_default_id;
+    logic fill_beat_valid;
+    logic [7:0] fill_beat_result;
+    logic [PACKET_MEMORY_BYTES-1:0] fill_write_bytes;
+    logic [PACKET_MEMORY_BITS-1:0] fill_write_data;
 
     logic rx_packet_open;
     logic [BEAT_BITS-1:0] rx_input_beat;
@@ -703,6 +721,16 @@ module r5_packet_queue_provider #(
                         tx_commit_success = 1'b1;
                     end
                 end
+                REG_TX_DEFAULTS: begin
+                    write_opcode = CMD_TX_STAGE;
+                    if (!generation_ready() || quiesce_acknowledged) begin
+                        write_result = quiesce_acknowledged ? RESULT_QUIESCING : RESULT_STALE_GENERATION;
+                    end else if (tx_count == QUEUE_DEPTH) begin
+                        write_result = RESULT_FULL;
+                    end else if ((held_wdata & ~TX_DEFAULTS_WRITE_MASK) != 0) begin
+                        write_result = RESULT_BAD_ACCESS;
+                    end
+                end
                 REG_TX_CANCEL: begin
                     write_opcode = CMD_TX_CANCEL;
                     if (held_wdata != tx_stage_token) begin
@@ -800,6 +828,65 @@ module r5_packet_queue_provider #(
                 tx_memory_index(tx_head, tx_output_beat));
     end
 
+    // Stage defaults: in a defaults stage an unwritten data lane is zero, an
+    // unwritten keep word is all ones, and an unwritten attribute word is the stage
+    // identity with the last flag implied by the beat count. The validation scan
+    // stores these values into packet memory for the fields a beat did not write.
+    always_comb begin : tx_defaults_beat
+        integer lane_index;
+        integer word_index;
+        integer beat_index;
+        logic [DATA_WORDS-1:0] data_mask;
+        logic [KEEP_WORDS-1:0] keep_mask;
+        logic attr_mask;
+        logic [KEEP_BITS-1:0] keep_value;
+        logic last_value;
+
+        beat_index = tx_commit_validation_beat;
+        data_mask = tx_metadata_current[beat_index] ? tx_data_written[beat_index] : '0;
+        keep_mask = tx_metadata_current[beat_index] ? tx_keep_written[beat_index] : '0;
+        attr_mask = tx_metadata_current[beat_index] && tx_attr_written[beat_index];
+        keep_value = tx_stage_keep[beat_index];
+        for (word_index = 0; word_index < KEEP_WORDS; word_index = word_index + 1) begin
+            if (!keep_mask[word_index])
+                keep_value[word_index*32 +: 32] = 32'hffff_ffff;
+        end
+        last_value = tx_commit_validation_beat + 1'b1 == tx_stage_beats;
+
+        if (tx_stage_beats == 0) begin
+            fill_beat_valid = 1'b0;
+            fill_beat_result = RESULT_BAD_LENGTH;
+        end else if (last_value ? !final_keep_valid(keep_value) :
+                     keep_value != {KEEP_BITS{1'b1}}) begin
+            fill_beat_valid = 1'b0;
+            fill_beat_result = RESULT_BAD_KEEP;
+        end else if (attr_mask && tx_stage_last[beat_index] != last_value) begin
+            fill_beat_valid = 1'b0;
+            fill_beat_result = RESULT_BAD_LAST;
+        end else begin
+            fill_beat_valid = 1'b1;
+            fill_beat_result = RESULT_OK;
+        end
+
+        fill_write_bytes = '0;
+        fill_write_data = '0;
+        for (lane_index = 0; lane_index < DATA_WORDS; lane_index = lane_index + 1) begin
+            if (!data_mask[lane_index])
+                fill_write_bytes[lane_index*4 +: 4] = 4'hf;
+        end
+        for (word_index = 0; word_index < KEEP_WORDS; word_index = word_index + 1) begin
+            if (!keep_mask[word_index]) begin
+                fill_write_bytes[STREAM_DATA_BITS/8 + word_index*4 +: 4] = 4'hf;
+                fill_write_data[TX_ENTRY_KEEP_LSB + word_index*32 +: 32] = 32'hffff_ffff;
+            end
+        end
+        if (!attr_mask) begin
+            fill_write_bytes[TX_ENTRY_ID_LSB/8] = 1'b1;
+            fill_write_data[TX_ENTRY_ID_LSB +: STREAM_ID_BITS+1] =
+                {last_value, tx_stage_default_id};
+        end
+    end
+
     always_comb begin
         s_axis_request_tready = provider_selected && identity_valid && fault_code == 0 &&
                                 !provider_abort &&
@@ -868,6 +955,8 @@ module r5_packet_queue_provider #(
 
     function automatic [31:0] read_register(input logic [15:0] address, output logic known);
         integer beat_index;
+        integer occupancy_index;
+        integer occupancy_beat;
         logic [31:0] value;
         begin
             known = 1'b1;
@@ -927,6 +1016,24 @@ module r5_packet_queue_provider #(
                     REG_TX_TOKEN: value = tx_stage_token;
                     REG_TX_BEATS: value = tx_stage_beats;
                     REG_TX_REJECTED: value = tx_rejected;
+                    REG_PROVIDER_FEATURES: value = 32'h8000_0003;
+                    REG_TX_DEFAULTS: begin
+                        value = 32'd0;
+                        value[8] = tx_stage_defaults;
+                        value[STREAM_ID_BITS-1:0] = tx_stage_default_id;
+                    end
+                    REG_RX_NONZERO_BEATS_LO, REG_RX_NONZERO_BEATS_HI: begin
+                        value = 32'd0;
+                        for (occupancy_index = 0; occupancy_index < 32;
+                             occupancy_index = occupancy_index + 1) begin
+                            occupancy_beat = occupancy_index +
+                                (address == REG_RX_NONZERO_BEATS_HI ? 32 : 0);
+                            if (rx_count != 0 && occupancy_beat < rx_beats[rx_head] &&
+                                occupancy_beat < MAX_PACKET_BEATS)
+                                value[occupancy_index] =
+                                    rx_beat_nonzero[tx_memory_index(rx_head, occupancy_beat)];
+                        end
+                    end
                     REG_MMIO_STATUS: value = {24'd0, mmio_result[3:0], mmio_operation_write, mmio_done, mmio_busy};
                     REG_MMIO_TOKEN: value = mmio_token;
                     REG_MMIO_ADDRESS: value = mmio_address;
@@ -992,6 +1099,8 @@ module r5_packet_queue_provider #(
             tx_output_entry <= '0;
             tx_output_generation <= '0;
             tx_stage_beats <= '0;
+            tx_stage_defaults <= 1'b0;
+            tx_stage_default_id <= '0;
             tx_stage_dirty <= 1'b0;
             tx_commit_validation_active <= 1'b0;
             tx_commit_validation_beat <= '0;
@@ -1038,6 +1147,9 @@ module r5_packet_queue_provider #(
             rx_memory_write_address <= rx_memory_write_address_next;
             rx_memory_write_bytes <= rx_memory_write_bytes_next;
             rx_memory_write_data <= rx_memory_write_data_next;
+            if (rx_memory_write_enable)
+                rx_beat_nonzero[rx_memory_write_address] <=
+                    |rx_memory_write_data[STREAM_DATA_BITS-1:0];
             tx_memory_write_enable <= 1'b0;
             tx_commit_apply <= 1'b0;
             // Completion descriptors advance every cycle, including
@@ -1268,6 +1380,10 @@ module r5_packet_queue_provider #(
                                 endpoint_generation <= endpoint_generation + 1'b1;
                             end
                             REG_TX_BEATS: tx_stage_beats <= held_wdata[PACKET_BEAT_COUNT_BITS-1:0];
+                            REG_TX_DEFAULTS: begin
+                                tx_stage_defaults <= held_wdata[8];
+                                tx_stage_default_id <= held_wdata[STREAM_ID_BITS-1:0];
+                            end
                             REG_FIRMWARE_STATE: begin
                                 firmware_idle <= held_wdata[0];
                                 if (held_wdata[1]) begin
@@ -1293,7 +1409,9 @@ module r5_packet_queue_provider #(
 
             if (tx_commit_validation_active) begin : validate_staged_packet
                 logic selected_beat_valid;
-                selected_beat_valid =
+                logic legacy_beat_valid;
+                logic [7:0] selected_result;
+                legacy_beat_valid =
                     tx_commit_validation_beat + 1'b1 == tx_stage_beats ?
                     staged_final_valid(
                         tx_data_written[tx_commit_validation_beat],
@@ -1308,6 +1426,17 @@ module r5_packet_queue_provider #(
                         tx_stage_keep[tx_commit_validation_beat],
                         tx_stage_last[tx_commit_validation_beat]);
 
+                selected_beat_valid = tx_stage_defaults ? fill_beat_valid : legacy_beat_valid;
+                selected_result = tx_stage_defaults ? fill_beat_result :
+                                  (legacy_beat_valid ? RESULT_OK : RESULT_INCOMPLETE);
+                if (tx_stage_defaults) begin
+                    tx_memory_write_enable <= 1'b1;
+                    tx_memory_write_address <= PACKET_MEMORY_ADDR_BITS'(
+                        tx_memory_index(tx_tail, tx_commit_validation_beat));
+                    tx_memory_write_bytes <= fill_write_bytes;
+                    tx_memory_write_data <= fill_write_data;
+                end
+
                 if (!selected_beat_valid ||
                     tx_commit_validation_beat + 1'b1 == tx_stage_beats) begin
                     tx_commit_validation_active <= 1'b0;
@@ -1315,8 +1444,7 @@ module r5_packet_queue_provider #(
                     s_axi_bvalid <= 1'b1;
                     command_serial <= command_serial + 1'b1;
                     last_command_opcode <= CMD_TX_COMMIT;
-                    last_command_result <= selected_beat_valid ?
-                                           RESULT_OK : RESULT_INCOMPLETE;
+                    last_command_result <= selected_result;
                     last_command_token <= tx_stage_token;
                     if (selected_beat_valid)
                         tx_commit_apply <= 1'b1;
@@ -1373,6 +1501,7 @@ module r5_packet_queue_provider #(
                 tx_tail <= next_slot(tx_tail);
                 tx_stage_dirty <= 1'b0;
                 tx_stage_beats <= '0;
+                tx_stage_defaults <= 1'b0;
                 tx_metadata_current <= '0;
                 tx_intermediate_valid <= '0;
                 tx_final_valid <= '0;
@@ -1385,6 +1514,7 @@ module r5_packet_queue_provider #(
             end else if (tx_cancel_success) begin
                 tx_stage_dirty <= 1'b0;
                 tx_stage_beats <= '0;
+                tx_stage_defaults <= 1'b0;
                 tx_metadata_current <= '0;
                 tx_intermediate_valid <= '0;
                 tx_final_valid <= '0;
@@ -1505,6 +1635,7 @@ module r5_packet_queue_provider #(
                 tx_memory_read_pending <= 1'b0;
                 tx_stage_dirty <= 1'b0;
                 tx_stage_beats <= '0;
+                tx_stage_defaults <= 1'b0;
                 tx_metadata_current <= '0;
                 tx_intermediate_valid <= '0;
                 tx_final_valid <= '0;
@@ -1539,6 +1670,7 @@ module r5_packet_queue_provider #(
                 tx_memory_read_pending <= 1'b0;
                 tx_stage_dirty <= 1'b0;
                 tx_stage_beats <= '0;
+                tx_stage_defaults <= 1'b0;
                 tx_metadata_current <= '0;
                 tx_intermediate_valid <= '0;
                 tx_final_valid <= '0;
@@ -1576,6 +1708,7 @@ module r5_packet_queue_provider #(
                 tx_memory_read_pending <= 1'b0;
                 tx_stage_dirty <= 1'b0;
                 tx_stage_beats <= '0;
+                tx_stage_defaults <= 1'b0;
                 tx_metadata_current <= '0;
                 tx_intermediate_valid <= '0;
                 tx_final_valid <= '0;

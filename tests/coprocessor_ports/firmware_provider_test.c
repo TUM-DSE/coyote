@@ -10,7 +10,23 @@
 #define MOCK_REGISTER_WORDS (UINT32_C(0x5000) / sizeof(uint32_t))
 #define MOCK_STATUS (CYT_STATUS_AVAILABLE | CYT_STATUS_HEALTHY | \
                      CYT_STATUS_SELECTED | CYT_STATUS_GENERATION_ACK)
+#define MOCK_BEATS 64u
+#define MOCK_WORDS_PER_BEAT 16u
+#define MOCK_KEEP_WORDS 2u
+#define RESPONSE_BYTES 3566u
+#define RESPONSE_ID UINT8_C(17)
 
+typedef struct {
+    uint8_t bytes[MOCK_BEATS][64];
+    uint8_t id[MOCK_BEATS];
+    bool last[MOCK_BEATS];
+    uint64_t keep[MOCK_BEATS];
+    uint32_t beats;
+} wire_capture;
+
+/* A provider model with the transmit stage and receive occupancy semantics of the
+ * provider RTL: stage writes fill per-lane state, and commit materializes the beats.
+ * Stage defaults supply unwritten lanes, keep words and attributes. */
 typedef struct {
     uint32_t registers[MOCK_REGISTER_WORDS];
     uint32_t stream_shape;
@@ -19,6 +35,26 @@ typedef struct {
     uint32_t last_command;
     uint32_t writes;
     uint32_t transmit_writes;
+    uint32_t features;
+
+    uint32_t stage_beats;
+    bool stage_defaults;
+    uint8_t stage_default_id;
+    uint32_t stage_data[MOCK_BEATS][MOCK_WORDS_PER_BEAT];
+    bool stage_data_written[MOCK_BEATS][MOCK_WORDS_PER_BEAT];
+    uint32_t stage_keep[MOCK_BEATS][MOCK_KEEP_WORDS];
+    bool stage_keep_written[MOCK_BEATS][MOCK_KEEP_WORDS];
+    uint8_t stage_id[MOCK_BEATS];
+    bool stage_last[MOCK_BEATS];
+    bool stage_attr_written[MOCK_BEATS];
+    wire_capture wire;
+
+    uint32_t rx_beats;
+    uint32_t rx_bytes;
+    uint32_t rx_data[MOCK_BEATS][MOCK_WORDS_PER_BEAT];
+    uint8_t rx_id[MOCK_BEATS];
+    bool rx_last[MOCK_BEATS];
+    uint32_t rx_data_reads;
 } mock_provider;
 
 static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
@@ -35,6 +71,9 @@ static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
         return true;
     case CYT_REG_QUEUE_SHAPE:
         *value = mock->queue_shape;
+        return true;
+    case CYT_REG_PROVIDER_FEATURES:
+        *value = mock->features;
         return true;
     case CYT_REG_STATUS:
         *value = MOCK_STATUS;
@@ -54,7 +93,54 @@ static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
     case CYT_REG_TX_TOKEN:
         *value = 1;
         return true;
+    case CYT_REG_RX_STATUS:
+        *value = 0;
+        return true;
+    case CYT_REG_RX_TOKEN:
+        *value = 1;
+        return true;
+    case CYT_REG_RX_GENERATION:
+        *value = 7;
+        return true;
+    case CYT_REG_RX_BEATS:
+        *value = mock->rx_beats;
+        return true;
+    case CYT_REG_RX_BYTES:
+        *value = mock->rx_bytes;
+        return true;
+    case CYT_REG_RX_NONZERO_BEATS_LO:
+    case CYT_REG_RX_NONZERO_BEATS_HI: {
+        uint32_t word = 0u;
+        uint32_t index;
+        for (index = 0u; index < 32u; ++index) {
+            const uint32_t beat = index + (offset == CYT_REG_RX_NONZERO_BEATS_HI ? 32u : 0u);
+            size_t lane;
+            bool occupied = false;
+            if (beat >= mock->rx_beats) {
+                continue;
+            }
+            for (lane = 0u; lane < MOCK_WORDS_PER_BEAT; ++lane) {
+                occupied = occupied || mock->rx_data[beat][lane] != 0u;
+            }
+            if (occupied) {
+                word |= UINT32_C(1) << index;
+            }
+        }
+        *value = word;
+        return true;
+    }
     default:
+        if (offset >= CYT_RX_DATA_BASE && offset < CYT_RX_DATA_BASE + UINT16_C(0x1000)) {
+            const uint32_t index = (offset - CYT_RX_DATA_BASE) / 4u;
+            ++mock->rx_data_reads;
+            *value = mock->rx_data[index / MOCK_WORDS_PER_BEAT][index % MOCK_WORDS_PER_BEAT];
+            return true;
+        }
+        if (offset >= CYT_RX_ATTR_BASE && offset < CYT_RX_ATTR_BASE + UINT16_C(0x100)) {
+            const uint32_t beat = (offset - CYT_RX_ATTR_BASE) / 4u;
+            *value = (uint32_t)mock->rx_id[beat] | ((uint32_t)mock->rx_last[beat] << 6u);
+            return true;
+        }
         if ((offset & 3u) != 0u || offset / 4u >= MOCK_REGISTER_WORDS) {
             return false;
         }
@@ -63,8 +149,66 @@ static bool mock_read32(void *context, uint16_t offset, uint32_t *value) {
     }
 }
 
+static void commit_stage(mock_provider *mock) {
+    uint32_t beat;
+    size_t lane;
+    size_t word;
+    bool complete = mock->stage_beats != 0u && mock->stage_beats <= MOCK_BEATS;
+
+    for (beat = 0u; complete && beat < mock->stage_beats; ++beat) {
+        for (lane = 0u; lane < MOCK_WORDS_PER_BEAT; ++lane) {
+            if (!mock->stage_data_written[beat][lane]) {
+                complete = mock->stage_defaults;
+            }
+        }
+        for (word = 0u; word < MOCK_KEEP_WORDS; ++word) {
+            if (!mock->stage_keep_written[beat][word]) {
+                complete = mock->stage_defaults;
+            }
+        }
+        if (!mock->stage_attr_written[beat]) {
+            complete = mock->stage_defaults;
+        }
+    }
+    if (!complete) {
+        /* RESULT_INCOMPLETE in the provider RTL. */
+        mock->last_command = UINT32_C(8);
+    } else {
+        for (beat = 0u; beat < mock->stage_beats; ++beat) {
+            uint64_t keep = 0u;
+            for (lane = 0u; lane < MOCK_WORDS_PER_BEAT; ++lane) {
+                const uint32_t value = mock->stage_data_written[beat][lane] ?
+                    mock->stage_data[beat][lane] : 0u;
+                size_t byte_index;
+                for (byte_index = 0u; byte_index < 4u; ++byte_index) {
+                    mock->wire.bytes[beat][lane * 4u + byte_index] =
+                        (uint8_t)(value >> (byte_index * 8u));
+                }
+            }
+            for (word = 0u; word < MOCK_KEEP_WORDS; ++word) {
+                const uint32_t value = mock->stage_keep_written[beat][word] ?
+                    mock->stage_keep[beat][word] : UINT32_C(0xffffffff);
+                keep |= (uint64_t)value << (word * 32u);
+            }
+            mock->wire.keep[beat] = keep;
+            mock->wire.id[beat] = mock->stage_attr_written[beat] ?
+                mock->stage_id[beat] : mock->stage_default_id;
+            mock->wire.last[beat] = mock->stage_attr_written[beat] ?
+                mock->stage_last[beat] : (beat + 1u == mock->stage_beats);
+        }
+        mock->wire.beats = mock->stage_beats;
+        mock->last_command = CYT_COMMAND_OK;
+    }
+    memset(mock->stage_data_written, 0, sizeof(mock->stage_data_written));
+    memset(mock->stage_keep_written, 0, sizeof(mock->stage_keep_written));
+    memset(mock->stage_attr_written, 0, sizeof(mock->stage_attr_written));
+    mock->stage_beats = 0u;
+    mock->stage_defaults = false;
+}
+
 static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
     mock_provider *mock = context;
+    uint32_t index;
     if ((offset & 3u) != 0u || offset / 4u >= MOCK_REGISTER_WORDS) {
         return false;
     }
@@ -75,20 +219,43 @@ static bool mock_write32(void *context, uint16_t offset, uint32_t value) {
         (offset >= CYT_TX_ATTR_BASE && offset < CYT_TX_ATTR_BASE + UINT16_C(0x0100))) {
         ++mock->transmit_writes;
     }
+    if (offset >= CYT_TX_DATA_BASE && offset < CYT_TX_DATA_BASE + UINT16_C(0x1000)) {
+        index = (offset - CYT_TX_DATA_BASE) / 4u;
+        mock->stage_data[index / MOCK_WORDS_PER_BEAT][index % MOCK_WORDS_PER_BEAT] = value;
+        mock->stage_data_written[index / MOCK_WORDS_PER_BEAT][index % MOCK_WORDS_PER_BEAT] = true;
+    } else if (offset >= CYT_TX_KEEP_BASE && offset < CYT_TX_KEEP_BASE + UINT16_C(0x0200)) {
+        index = (offset - CYT_TX_KEEP_BASE) / 4u;
+        mock->stage_keep[index / MOCK_KEEP_WORDS][index % MOCK_KEEP_WORDS] = value;
+        mock->stage_keep_written[index / MOCK_KEEP_WORDS][index % MOCK_KEEP_WORDS] = true;
+    } else if (offset >= CYT_TX_ATTR_BASE && offset < CYT_TX_ATTR_BASE + UINT16_C(0x0100)) {
+        index = (offset - CYT_TX_ATTR_BASE) / 4u;
+        mock->stage_id[index] = (uint8_t)(value & 0x3fu);
+        mock->stage_last[index] = ((value >> 6u) & 1u) != 0u;
+        mock->stage_attr_written[index] = true;
+    } else if (offset == CYT_REG_TX_BEATS) {
+        mock->stage_beats = value;
+    } else if (offset == CYT_REG_TX_DEFAULTS) {
+        mock->stage_defaults = (value & CYT_TX_DEFAULTS_ENABLE) != 0u;
+        mock->stage_default_id = (uint8_t)(value & 0x3fu);
+    }
     if (offset == CYT_REG_IDENTITY_COMMIT) {
         ++mock->endpoint_generation;
         mock->last_command = CYT_COMMAND_OK;
     } else if (offset == CYT_REG_TX_COMMIT) {
+        commit_stage(mock);
+    } else if (offset == CYT_REG_RX_POP) {
         mock->last_command = CYT_COMMAND_OK;
     } else if (offset == CYT_REG_COMMAND_GENERATION) {
         mock->registers[CYT_REG_COMMAND_GENERATION / 4u] = value;
+    } else if (offset == CYT_REG_TX_CANCEL) {
+        mock->last_command = CYT_COMMAND_OK;
     }
     return true;
 }
 
 static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
                             uint8_t transmit_depth, uint8_t stream_max_beats,
-                            uint8_t queue_max_beats) {
+                            uint8_t queue_max_beats, uint32_t features) {
     struct cyt_provider_transport transport;
     memset(mock, 0, sizeof(*mock));
     mock->stream_shape = (UINT32_C(6) << 24u) |
@@ -97,6 +264,7 @@ static void initialize_mock(mock_provider *mock, uint8_t receive_depth,
     mock->queue_shape = (UINT32_C(16) << 24u) |
                         (uint32_t)transmit_depth << 16u |
                         (uint32_t)receive_depth << 8u | queue_max_beats;
+    mock->features = features;
     transport.context = mock;
     transport.read32 = mock_read32;
     transport.write32 = mock_write32;
@@ -121,7 +289,7 @@ static cyt_provider *open_provider(mock_provider *mock,
 static void test_default_capacity(void) {
     mock_provider mock;
     struct cyt_provider_identity identity;
-    initialize_mock(&mock, 4, 4, 64, 64);
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
     (void)open_provider(&mock, &identity);
     assert(identity.receive_depth == 4);
     assert(identity.transmit_depth == 4);
@@ -138,7 +306,7 @@ static void test_negotiated_two_by_four(void) {
     uint32_t tx_writes_before_rejection;
     cyt_provider *provider;
 
-    initialize_mock(&mock, 2, 2, 4, 4);
+    initialize_mock(&mock, 2, 2, 4, 4, 0u);
     provider = open_provider(&mock, &identity);
     assert(identity.receive_depth == 2);
     assert(identity.transmit_depth == 2);
@@ -169,17 +337,149 @@ static void test_incoherent_shape_rejected_before_publication(void) {
     };
     cyt_provider *provider = NULL;
 
-    initialize_mock(&mock, 2, 2, 4, 3);
+    initialize_mock(&mock, 2, 2, 4, 3, 0u);
     assert(cyt_provider_open(&firmware, &provider, &identity) ==
            CYT_PROVIDER_ABI_MISMATCH);
     assert(provider == NULL);
     assert(mock.writes == 0);
 }
 
+/* A response-shaped packet: three leading beats and the final beat carry data, the
+ * others are zero, and every fifth word of a data beat is zero. */
+static void fill_response(uint8_t *packet) {
+    size_t offset;
+    memset(packet, 0, RESPONSE_BYTES);
+    for (offset = 0u; offset < RESPONSE_BYTES; offset += 4u) {
+        const size_t beat = offset / 64u;
+        const size_t word = (offset % 64u) / 4u;
+        uint32_t value;
+        if (beat >= 3u && beat != 55u) {
+            continue;
+        }
+        if (word % 5u == 3u) {
+            continue;
+        }
+        value = (uint32_t)(beat << 24u) | (uint32_t)(word << 8u) | UINT32_C(0xc0de);
+        packet[offset] = (uint8_t)value;
+        packet[offset + 1u] = (uint8_t)(value >> 8u);
+        packet[offset + 2u] = (uint8_t)(value >> 16u);
+        packet[offset + 3u] = (uint8_t)(value >> 24u);
+    }
+}
+
+static void send_response(uint32_t features, const uint8_t *packet, wire_capture *wire,
+                          uint32_t *transmit_writes) {
+    static mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata;
+    cyt_provider *provider;
+    size_t beat;
+
+    initialize_mock(&mock, 4, 4, 64, 64, features);
+    provider = open_provider(&mock, &identity);
+    memset(&metadata, 0, sizeof(metadata));
+    metadata.beat_count = (RESPONSE_BYTES + 63u) / 64u;
+    for (beat = 0u; beat < metadata.beat_count; ++beat) {
+        metadata.beat_id[beat] = RESPONSE_ID;
+    }
+    assert(cyt_provider_send(provider, packet, RESPONSE_BYTES, &metadata, NULL) ==
+           CYT_PROVIDER_OK);
+    *wire = mock.wire;
+    *transmit_writes = mock.transmit_writes;
+}
+
+static void test_tx_defaults_match_full_writes(void) {
+    static uint8_t packet[RESPONSE_BYTES];
+    static wire_capture full;
+    static wire_capture defaults;
+    uint32_t full_writes;
+    uint32_t default_writes;
+    size_t beat;
+    size_t byte;
+
+    fill_response(packet);
+    send_response(0u, packet, &full, &full_writes);
+    send_response(CYT_PROVIDER_FEATURE_PRESENT | CYT_PROVIDER_FEATURE_TX_DEFAULTS,
+                  packet, &defaults, &default_writes);
+
+    assert(full.beats == 56u && defaults.beats == 56u);
+    for (beat = 0u; beat < 56u; ++beat) {
+        const size_t remaining = RESPONSE_BYTES - beat * 64u;
+        const size_t valid = remaining < 64u ? remaining : 64u;
+        const uint64_t keep = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - 1u;
+        for (byte = 0u; byte < 64u; ++byte) {
+            const size_t offset = beat * 64u + byte;
+            const uint8_t expected = offset < RESPONSE_BYTES ? packet[offset] : 0u;
+            assert(full.bytes[beat][byte] == expected);
+            assert(defaults.bytes[beat][byte] == expected);
+        }
+        assert(full.keep[beat] == keep && defaults.keep[beat] == keep);
+        assert(full.id[beat] == RESPONSE_ID && defaults.id[beat] == RESPONSE_ID);
+        assert(full.last[beat] == (beat == 55u) && defaults.last[beat] == (beat == 55u));
+    }
+    assert(default_writes * 4u < full_writes);
+    printf("tx-defaults writes %u (full writes %u)\n", (unsigned)default_writes,
+           (unsigned)full_writes);
+}
+
+/* A request-shaped packet: 13 beats, the first two carry data and the rest are zero
+ * padding, as a fixed-length request is sent. */
+static void load_request(mock_provider *mock) {
+    size_t beat;
+    size_t word;
+    mock->rx_beats = 13u;
+    mock->rx_bytes = 808u;
+    for (beat = 0u; beat < 13u; ++beat) {
+        mock->rx_id[beat] = 9u;
+        mock->rx_last[beat] = beat == 12u;
+        for (word = 0u; word < 16u; ++word) {
+            mock->rx_data[beat][word] = beat < 2u ? (uint32_t)(beat * 16u + word + 1u) : 0u;
+        }
+    }
+}
+
+static void test_rx_occupancy_matches_full_reads(void) {
+    static mock_provider mock;
+    static uint8_t full[808];
+    static uint8_t occupied[808];
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata;
+    cyt_provider *provider;
+    size_t length;
+    uint32_t reads_full;
+    uint32_t reads_occupied;
+
+    initialize_mock(&mock, 4, 4, 64, 64, 0u);
+    load_request(&mock);
+    provider = open_provider(&mock, &identity);
+    assert(cyt_provider_receive(provider, full, sizeof(full), &length, &metadata, NULL) ==
+           CYT_PROVIDER_OK);
+    assert(length == 808u && metadata.beat_count == 13u);
+    reads_full = mock.rx_data_reads;
+
+    initialize_mock(&mock, 4, 4, 64, 64, CYT_PROVIDER_FEATURE_PRESENT |
+                                             CYT_PROVIDER_FEATURE_RX_NONZERO_BEATS);
+    load_request(&mock);
+    provider = open_provider(&mock, &identity);
+    memset(occupied, 0xa5, sizeof(occupied));
+    assert(cyt_provider_receive(provider, occupied, sizeof(occupied), &length, &metadata, NULL) ==
+           CYT_PROVIDER_OK);
+    assert(length == 808u && metadata.beat_count == 13u);
+    reads_occupied = mock.rx_data_reads;
+
+    assert(memcmp(full, occupied, 808u) == 0);
+    assert(reads_full == 202u);
+    assert(reads_occupied == 32u);
+    printf("rx-occupancy data reads %u (full reads %u)\n", (unsigned)reads_occupied,
+           (unsigned)reads_full);
+}
+
 int main(void) {
     test_default_capacity();
     test_negotiated_two_by_four();
     test_incoherent_shape_rejected_before_publication();
+    test_tx_defaults_match_full_writes();
+    test_rx_occupancy_matches_full_reads();
     puts("firmware_provider_test: PASS");
     return 0;
 }
