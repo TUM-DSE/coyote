@@ -22,5 +22,13 @@ pkgs.runCommand "coyote-r5-request-window-rtl-sim" {
     ./window-$window-$host-obj/sim | tee window-$window-$host-sim.log
     grep -Fx 'r5_request_window_tb: PASS' window-$window-$host-sim.log
   done
+
+  verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
+    --top-module r5_request_window_axi_tb -Mdir axi-obj -o sim \
+    ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window_axi.sv \
+    ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window.sv \
+    ${coyoteRoot}/hw/tests/r5_request_window_axi_tb.sv > axi-verilator.log 2>&1
+  ./axi-obj/sim | tee axi-sim.log
+  grep -Fx 'r5_request_window_axi_tb: PASS' axi-sim.log
   touch "$out"
 ''

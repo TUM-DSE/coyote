@@ -1,0 +1,131 @@
+/**
+ * This file is part of the Coyote <https://github.com/fpgasystems/Coyote>
+ *
+ * MIT Licence
+ * Copyright (c) 2026, Systems Group, ETH Zurich
+ * All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+`timescale 1ns / 1ps
+
+/**
+ * AXI4 burst front end of the R5 request window (512-bit host width). A host write
+ * burst of 64 B beats (INCR, as a write-combining flush or a wide store produces)
+ * is split into single-beat writes on the window's host port, one beat at a time.
+ * The window accepts an address and its data together, so both are presented
+ * together, and the next beat waits for the window's response to the previous one.
+ * The burst response is OKAY, or the first beat response that is not OKAY.
+ *
+ * Only full-width beats are meaningful: awsize is not checked, and a narrower beat
+ * fails the window's strobe check (SLVERR). Write-only: the window has no read path.
+ */
+module r5_request_window_axi #(
+    parameter integer ID_BITS = 6
+) (
+    input  logic aclk,
+    input  logic aresetn,
+
+    input  logic [ID_BITS-1:0] s_axi_awid,
+    input  logic [31:0]        s_axi_awaddr,
+    input  logic [7:0]         s_axi_awlen,
+    input  logic               s_axi_awvalid,
+    output logic               s_axi_awready,
+    input  logic [511:0]       s_axi_wdata,
+    input  logic [63:0]        s_axi_wstrb,
+    input  logic               s_axi_wvalid,
+    output logic               s_axi_wready,
+    output logic [ID_BITS-1:0] s_axi_bid,
+    output logic [1:0]         s_axi_bresp,
+    output logic               s_axi_bvalid,
+    input  logic               s_axi_bready,
+
+    // Window host port (single-beat AXI4-Lite style writes, 512-bit data).
+    output logic [31:0]        win_awaddr,
+    output logic               win_awvalid,
+    input  logic               win_awready,
+    output logic [511:0]       win_wdata,
+    output logic [63:0]        win_wstrb,
+    output logic               win_wvalid,
+    input  logic               win_wready,
+    input  logic [1:0]         win_bresp,
+    input  logic               win_bvalid,
+    output logic               win_bready
+);
+    localparam integer BEAT_BYTES = 64;
+    localparam logic [1:0] RESP_OKAY = 2'b00;
+
+    typedef enum logic [1:0] {S_ADDR, S_DATA, S_WAIT_B, S_RESP} state_t;
+
+    state_t state;
+    logic [ID_BITS-1:0] id;
+    logic [31:0] addr;
+    logic [8:0] beats_left;
+    logic [1:0] resp;
+
+    assign s_axi_awready = state == S_ADDR;
+    assign win_awvalid = state == S_DATA && s_axi_wvalid;
+    assign win_wvalid = win_awvalid;
+    assign win_awaddr = addr;
+    assign win_wdata = s_axi_wdata;
+    assign win_wstrb = s_axi_wstrb;
+    assign s_axi_wready = state == S_DATA && win_awready && win_wready;
+    assign win_bready = state == S_WAIT_B;
+    assign s_axi_bvalid = state == S_RESP;
+    assign s_axi_bid = id;
+    assign s_axi_bresp = resp;
+
+    always_ff @(posedge aclk) begin
+        if (!aresetn) begin
+            state <= S_ADDR;
+            id <= '0;
+            addr <= '0;
+            beats_left <= '0;
+            resp <= RESP_OKAY;
+        end else begin
+            case (state)
+                S_ADDR: begin
+                    if (s_axi_awvalid) begin
+                        id <= s_axi_awid;
+                        addr <= s_axi_awaddr;
+                        beats_left <= 9'(s_axi_awlen) + 9'd1;
+                        resp <= RESP_OKAY;
+                        state <= S_DATA;
+                    end
+                end
+                S_DATA: begin
+                    if (s_axi_wready) state <= S_WAIT_B;
+                end
+                S_WAIT_B: begin
+                    if (win_bvalid) begin
+                        if (resp == RESP_OKAY) resp <= win_bresp;
+                        addr <= addr + 32'(BEAT_BYTES);
+                        beats_left <= beats_left - 9'd1;
+                        state <= beats_left == 9'd1 ? S_RESP : S_DATA;
+                    end
+                end
+                S_RESP: begin
+                    if (s_axi_bready) state <= S_ADDR;
+                end
+                default: state <= S_ADDR;
+            endcase
+        end
+    end
+endmodule

@@ -16,7 +16,7 @@ Branch `feat/r5-provider-request-window`, based on `feat/r5-provider-pl-mover` (
 - `sw/include/coyote/cDefs.hpp`: `MMAP_CTRL_WC`.
 - `sw/include/coyote/cRequestWindow.hpp`: `mapRequestWindow(fd, offset)` (write-combining map) and
   `sendRequestWindow(window, data, bytes, streamId)`.
-- `hw/tests/r5_request_window_tb.sv` and flake check `request-window-rtl`.
+- `hw/hdl/coprocessor/r5_request_window_axi.sv` (AXI burst front end), `hw/tests/r5_request_window_tb.sv`, `hw/tests/r5_request_window_axi_tb.sv`, flake check `request-window-rtl`.
 
 Not done, and why:
 - **Shell route.** Nothing in the dynamic or static layer carries a host AXI path to the provider stack.
@@ -162,27 +162,69 @@ Existing testbenches `r5_provider_mover_tb` and `r5_packet_queue_provider_tb` ru
 
 Not measured: cycles on the real shell, the BAR path, and the write-combining behaviour of the host.
 
-## Projection (µs, d9 808 B, not measured on hardware)
+## AXI burst front end (512-bit route)
 
-Removed: the H2C request path, which is the QDMA descriptor fetch plus two PCIe read round trips for 808 B,
-estimated at 1.8–2.2 µs (earlier estimate, not re-measured).
+`hw/hdl/coprocessor/r5_request_window_axi.sv` turns an AXI4 512-bit write burst (INCR, up to 256 beats) into the
+window's single-beat writes, one beat at a time. It is standalone and not instantiated by any template, so the
+default build is unchanged. The window accepts an address and its data together and has no burst support, so
+without this front end a burst of two or more beats would hang. The burst responds OKAY, or the first beat response
+that is not OKAY. Test: `hw/tests/r5_request_window_axi_tb.sv` (flake check `request-window-rtl`): an 808 B burst
+of 13 beats with random W gaps, 112 B single-beat bursts in reverse order, a DECERR burst across the window end
+(two errors counted), a refused doorbell followed by a rewrite, and random sink stalls. Mutating the beat address
+increment fails the test.
 
-Added:
-- one-way latency of the last posted write (beat 12 plus the doorbell) from the host to the card: about 0.5–0.6 µs
-  (assumed; a PCIe posted write is one way, a read is a round trip);
-- window streaming, 13 beats at one beat per cycle plus the doorbell: about 16 cycles at 250 MHz, 0.06 µs;
-- unchanged push into TCM.
+## Projection (µs, d9 808 B)
 
-Net saving: 1.8–2.2 − (0.5–0.6 + 0.06) ≈ **1.2–1.6 µs** on the d9 request (in line with the 1.2–1.7 µs
-projection). The result depends on the posted-write latency and on the host write-combining cost, neither of
-which was measured. Rose access was not used.
+Hop b (host H2C to request in provider) is 3.4–3.9 µs, derived from the bridge timestamps and the PMU hops
+(planning status, 23:00Z). It is not split into stages. What the code shows:
+
+- The d9 shell has `EN_AVX=1` (`cmake/FindCoyoteHW.cmake:353`), and the mover runs log `enabled AVX 1, enabled
+  writeback 1` (`.build/r5-camera-ready/session-mover/runs/mover-d9-off-sum-2/dmesg-decode-d9-direct-pair-edge-1.txt:849`).
+- The bridge's `exchange` issues one `LOCAL_READ` per request (`microblossom_qshell_coyote_bridge.cpp:660` at aff555a).
+  The 808 B body is read by the device's H2C bypass DMA: no descriptor fetch (`DSC_BYPASS_RD 1`), and the read
+  requests are issued in parallel (MRRS split), so there is one serial host read round trip, not two.
+  The earlier "descriptor fetch plus two read round trips" estimate overstated the H2C cost.
+
+| Design | What it keeps / removes | Projected gain | Basis |
+|---|---|---|---|
+| (a) 512-bit posted route, WC host stores (this note) | Keeps the posted one-way write and the shell/static pipeline that the start write already crosses. Removes the DMA command, the MRd → CplD round trip and the H2C return. | **1.0–2.0 µs** (central 1.4) | b derived; the split is not measured |
+| (b) AVX 256-bit writes as they are (UC mapping, `MMAP_CNFG_AVX`) | 26 UC stores for 808 B, each ordered by the CPU. The AVX path ends in `cnfg_slave_avx`, which has no path to the vFPGA. | ~0 (≤0.3) | Host store cost not measured |
+| (b') AVX 256-bit writes with WC mapping of the AVX region | Same as (a) with 13 WC lines. Needs a data path inside `cnfg_slave_avx`, a timing-critical block (AVX control ingress was a failing timing group in the 2026-12-20 runs). | 1.0–2.0 µs, higher timing risk | As (a) |
+| (c) MRRS, RCB, outstanding-request tuning | One round trip regardless; 2–3 MRd become parallel either way. | 0–0.2 µs | `h2c-config/FINDINGS.md` |
+| (c) Trim the host memset before the start write | Host side, before b | ≤0.2 µs | Bridge `send_record` memsets `packet_storage_bytes` before the start |
+
+Inline small transfers are not in Coyote, and for 808 B they need the same route as (a) or (b).
+
+Result: (a) is the only design projected at or above 1 µs, but only as a central estimate: the low end is 1.0 µs. It
+depends on the posted-write one-way latency and the static/shell pipeline, neither of which is measured. Not measured:
+the H2C stage split, the posted-write cost of the host to this card, and the write-combining behaviour of the host.
+
+## Image requirements (not built here)
+
+The RTL above is generic and not wired. An image using the wide route needs:
+
+1. **BD** (`hw/bd/versal/cr_ctrl.tcl`, `design_ctrl`): a 512-bit AXI4 leg from the `axi_main` crossbar to each vFPGA,
+   next to the existing `axim_ctrl_i` (256-bit, `cnfg_slave_avx`). Vivado validation is needed.
+2. **Shell** (`hw/templates/common/dynamic_top_tmplt.txt`, `shell_ctrl_tmplt.txt`): carry the leg into
+   `dynamic_top`, instantiate `r5_request_window_axi` (ID_BITS 6) in front of the stack, and connect
+   `request_window_*` (window address range, 0x000–0x400 as above). Set `REQUEST_WINDOW=1` only then.
+3. **Address map and driver**: a new 512-bit window region in the vFPGA control layout and a matching `MMAP_*`
+   mapping. `MMAP_CTRL_WC` maps the 64-bit user CSR region, not this route, so it cannot be reused.
+4. **QShell** (`flake.nix`, the coprocessor shell): `EN_V80_R5_PROVIDER_MOVER=1` and the window route as above.
+5. **micro-blossom** (`microblossom_qshell_coyote_bridge.cpp`, `exchange`): send the request with
+   `sendRequestWindow` on the mapped window instead of `LOCAL_READ`, and keep the response path unchanged.
+
+Flake attribute for the offline check: `checks.x86_64-linux.request-window-rtl` (window on and off, AXI front end).
+The image itself would be a QShell coprocessor shell/app build; no flake attribute is defined for the wide-route
+image yet, and building one needs Vivado.
+
+Unknowns: the H2C stage split (read round trip vs shell pipeline); posted-write latency from the host; UC vs WC
+store cost for this host CPU; whether the rose module's `endpoint MaxReadReq 128 B` (mover runs, dmesg) or the
+driver's 512 (`driver/src/platform/pci_qdma.c:828`) is in effect for the d9 runs.
 
 ## Next actions
 
-1. Shell route: an AXI path from the host BAR (or a second AXI-Lite region of the vFPGA control) to
-   `request_window_*` of the provider stack, with its address range. Validate with Vivado (not done here).
-2. Only then: a `cnfg` switch that sets `REQUEST_WINDOW` in `dynamic_top_tmplt.txt`, default off. Check the
-   default build's generated sources are unchanged (not done: needs the template renderer, which the flake
-   does not expose as a check).
-3. Bridge side: micro-blossom exchange and QShell host code to call `sendRequestWindow` on the mapped window.
-4. Measure the posted path (only with authorization).
+1. Measure the H2C stage split before building the image: an ILA on the shell request path, or a timed posted-write
+   loop against the window beat path with the AXI front end on the shell's 512-bit leg (only with authorization).
+2. If the split shows a read round trip of at least 1 µs, build the BD, shell, driver and QShell changes above.
+3. Bridge side: call `sendRequestWindow` on the mapped window. Nothing is changed in micro-blossom or QShell here.
