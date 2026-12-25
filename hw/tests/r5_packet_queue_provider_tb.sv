@@ -476,6 +476,56 @@ module r5_packet_queue_provider_tb;
     integer index;
     integer received_beats;
     logic [63:0] keep_mask;
+    logic [511:0] beat_data;
+    integer lane;
+
+    // Response beats captured from the transmit stream. Bank 0 holds the full-write
+    // path and bank 1 the stage-defaults path, so both wire streams can be compared.
+    logic [511:0] wire_data [0:127];
+    logic [63:0] wire_keep [0:127];
+    logic [5:0] wire_id [0:127];
+    logic wire_last [0:127];
+
+    // A response-shaped beat: three leading beats and the final beat carry data, the
+    // rest are zero, and lanes with index 3 mod 5 are zero inside data beats.
+    function automatic logic [511:0] response_beat(input integer beat);
+        integer beat_lane;
+        begin
+            response_beat = '0;
+            if (beat < 3 || beat == 55) begin
+                for (beat_lane = 0; beat_lane < 16; beat_lane = beat_lane + 1) begin
+                    if (beat_lane % 5 != 3)
+                        response_beat[beat_lane*32 +: 32] =
+                            {beat[7:0], beat_lane[7:0], 16'hc0de} ^ 32'h0000_0101;
+                end
+            end
+        end
+    endfunction
+
+    task automatic capture_response(input integer beats, input integer bank);
+        integer received;
+        integer timeout;
+        begin
+            received = 0;
+            timeout = 0;
+            @(negedge clk);
+            response_tready = 1'b1;
+            while (received < beats && timeout < 4000) begin
+                @(posedge clk);
+                if (response_tvalid && response_tready) begin
+                    wire_data[bank*64 + received] = response_tdata;
+                    wire_keep[bank*64 + received] = response_tkeep;
+                    wire_id[bank*64 + received] = response_tid;
+                    wire_last[bank*64 + received] = response_tlast;
+                    received = received + 1;
+                end
+                timeout = timeout + 1;
+            end
+            assert(received == beats) else $fatal(1, "response capture timeout");
+            @(negedge clk);
+            response_tready = 1'b0;
+        end
+    endtask
 
     initial begin
         resetn = 1'b0;
@@ -720,6 +770,147 @@ module r5_packet_queue_provider_tb;
                 else $fatal(1, "back-to-back RX byte mismatch");
             axil_write(16'h0114, token, index % 3, 2'b00);
         end
+
+        // Stage defaults: unwritten data lanes read as zero, unwritten keep words as
+        // ones, and the attribute word takes the stage identity with last implied by
+        // the beat count. The feature word reports both optional features.
+        axil_read(16'h0158, value, 2'b00);
+        assert(value == 32'h8000_0003) else $fatal(1, "provider feature word mismatch");
+        axil_read(16'h015c, value, 2'b00);
+        assert(value[8] == 1'b0) else $fatal(1, "stage defaults enabled before a stage");
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd3, 0, 2'b00);
+        axil_write(16'h015c, 32'h0000_0109, 1, 2'b00);
+        axil_write(16'h3000, 32'hdead_0001, 2, 2'b00);
+        axil_write(16'h3054, 32'hbeef_0002, 0, 2'b00);
+        axil_write(16'h4010, 32'h0000_0007, 1, 2'b00);
+        axil_write(16'h4014, 32'h0000_0000, 2, 2'b00);
+        axil_write(16'h014c, token, 0, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+        capture_response(3, 0);
+        assert(wire_data[0] == 512'hdead_0001 && wire_keep[0] == ~64'd0 &&
+               wire_id[0] == 6'd9 && !wire_last[0]) else $fatal(1, "defaults beat 0 mismatch");
+        assert(wire_data[1] == (512'hbeef_0002 << 160) && wire_keep[1] == ~64'd0 &&
+               wire_id[1] == 6'd9 && !wire_last[1]) else $fatal(1, "defaults beat 1 mismatch");
+        assert(wire_data[2] == 512'd0 && wire_keep[2] == 64'h7 &&
+               wire_id[2] == 6'd9 && wire_last[2]) else $fatal(1, "defaults final beat mismatch");
+
+        // Commit ends the defaults stage: a later plain stage must be complete.
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd1, 0, 2'b00);
+        stage_response_keep(0, 64'h1f);
+        stage_response_attr(0, 6'd1, 1'b1);
+        axil_write(16'h014c, token, 1, 2'b00);
+        expect_last_command(8'd4, 8'd8);
+        axil_write(16'h0150, token, 2, 2'b00);
+        expect_last_command(8'd5, 8'd0);
+
+        // Cancel ends a defaults stage as well.
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd1, 1, 2'b00);
+        axil_write(16'h015c, 32'h0000_0105, 0, 2'b00);
+        axil_write(16'h0150, token, 1, 2'b00);
+        expect_last_command(8'd5, 8'd0);
+        axil_read(16'h015c, value, 2'b00);
+        assert(value[8] == 1'b0) else $fatal(1, "cancel retained stage defaults");
+
+        // Reserved defaults bits are rejected without changing the stage.
+        axil_write(16'h015c, 32'h0000_0200, 0, 2'b00);
+        expect_last_command(8'd10, 8'd16);
+        axil_read(16'h015c, value, 2'b00);
+        assert(value[8] == 1'b0) else $fatal(1, "rejected defaults write took effect");
+
+        // Explicit attributes and keep words in a defaults stage must agree with the
+        // defaults: a non-final beat cannot end the packet and cannot carry partial keep.
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd2, 0, 2'b00);
+        axil_write(16'h015c, 32'h0000_0107, 1, 2'b00);
+        stage_response_attr(0, 6'd7, 1'b1);
+        axil_write(16'h014c, token, 2, 2'b00);
+        expect_last_command(8'd4, 8'd7);
+        stage_response_attr(0, 6'd7, 1'b0);
+        stage_response_keep(0, 64'h1f);
+        axil_write(16'h014c, token, 0, 2'b00);
+        expect_last_command(8'd4, 8'd6);
+        axil_write(16'h0150, token, 1, 2'b00);
+        expect_last_command(8'd5, 8'd0);
+
+        // A defaults stage with no beat count is rejected at commit.
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h015c, 32'h0000_0107, 2, 2'b00);
+        axil_write(16'h014c, token, 0, 2'b00);
+        expect_last_command(8'd4, 8'd5);
+        axil_write(16'h0150, token, 1, 2'b00);
+        expect_last_command(8'd5, 8'd0);
+
+        // A response-shaped packet: 56 beats with a partial final beat. The defaults path
+        // writes only nonzero lanes and the final keep, and must produce the same beats as
+        // the full-write path.
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd56, 0, 2'b00);
+        for (index = 0; index < 56; index = index + 1) begin
+            beat_data = response_beat(index);
+            stage_response_beat(index, beat_data,
+                                index == 55 ? ((64'd1 << 46) - 1'b1) : ~64'd0,
+                                6'd17, index == 55);
+        end
+        axil_write(16'h014c, token, 1, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+        capture_response(56, 0);
+
+        axil_read(16'h0144, token, 2'b00);
+        axil_write(16'h0148, 32'd56, 1, 2'b00);
+        axil_write(16'h015c, 32'h0000_0111, 2, 2'b00);
+        for (index = 0; index < 56; index = index + 1) begin
+            beat_data = response_beat(index);
+            for (lane = 0; lane < 16; lane = lane + 1) begin
+                if (beat_data[lane*32 +: 32] != 32'd0)
+                    axil_write(16'h3000 + index * 64 + lane * 4,
+                               beat_data[lane*32 +: 32], lane % 3, 2'b00);
+            end
+            if (index == 55)
+                stage_response_keep(55, (64'd1 << 46) - 1'b1);
+        end
+        axil_write(16'h014c, token, 0, 2'b00);
+        expect_last_command(8'd4, 8'd0);
+        capture_response(56, 1);
+        for (index = 0; index < 56; index = index + 1) begin
+            beat_data = response_beat(index);
+            assert(wire_data[index] == beat_data && wire_data[64 + index] == beat_data &&
+                   wire_keep[index] == wire_keep[64 + index] &&
+                   wire_id[index] == wire_id[64 + index] &&
+                   wire_last[index] == wire_last[64 + index] &&
+                   wire_id[index] == 6'd17 && wire_last[index] == (index == 55) &&
+                   wire_keep[index] == (index == 55 ? ((64'd1 << 46) - 1'b1) : ~64'd0))
+                else $fatal(1, "defaults wire differs from the full-write wire at beat %0d", index);
+        end
+
+        // Receive occupancy: a beat is marked when it has any nonzero data bit. A
+        // marked beat is read; an unmarked beat is zero by construction.
+        send_request_beat(packet0, ~64'd0, 6'd1, 1'b0);
+        send_request_beat(512'd0, ~64'd0, 6'd1, 1'b0);
+        send_request_beat(packet1, 64'd1, 6'd1, 1'b1);
+        axil_read(16'h0120, value, 2'b00);
+        assert(value == 32'h5) else $fatal(1, "receive occupancy low word mismatch");
+        axil_read(16'h0124, value, 2'b00);
+        assert(value == 32'd0) else $fatal(1, "receive occupancy high word mismatch");
+        axil_read(16'h1040, value, 2'b00);
+        assert(value == 32'd0) else $fatal(1, "unmarked receive beat is not zero");
+        axil_read(16'h0104, token, 2'b00);
+        axil_write(16'h0114, token, 0, 2'b00);
+        expect_last_command(8'd3, 8'd0);
+
+        // Beats 32 to 63 use the high occupancy word; the packet is at the depth limit.
+        for (index = 0; index < 64; index = index + 1)
+            send_request_beat(index % 2 == 0 ? (packet0 ^ index) : 512'd0, ~64'd0,
+                              index[5:0], index == 63);
+        axil_read(16'h0120, value, 2'b00);
+        assert(value == 32'h5555_5555) else $fatal(1, "receive occupancy low word mismatch at 64 beats");
+        axil_read(16'h0124, value, 2'b00);
+        assert(value == 32'h5555_5555) else $fatal(1, "receive occupancy high word mismatch at 64 beats");
+        axil_read(16'h0104, token, 2'b00);
+        axil_write(16'h0114, token, 1, 2'b00);
+        expect_last_command(8'd3, 8'd0);
 
         quiesce = 1'b1;
         wait_cycles(2);
