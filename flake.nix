@@ -20,6 +20,7 @@
           shared-configuration = check "/tests/shared_configuration/check.nix";
           provider-firmware = check "/tests/coprocessor_ports/firmware-check.nix";
           provider-rtl = check "/tests/coprocessor_ports/r5-provider-rtl-check.nix";
+          provider-r5-epoch-resume = check "/tests/coprocessor_ports/r5-epoch-resume-check.nix";
           write-credits = check "/tests/write_credits/check.nix";
           user-host-forward = check "/tests/user_host_forward/check.nix";
           debug-reset = check "/tests/debug_reset_copies/check.nix";

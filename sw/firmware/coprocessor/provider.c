@@ -11,6 +11,7 @@ struct cyt_provider {
     bool opened;
     bool tx_defaults;
     bool rx_nonzero_beats;
+    enum cyt_provider_result bus_error; /* the last failed transport access */
 };
 
 static struct cyt_provider singleton;
@@ -27,12 +28,39 @@ void cyt_provider_install_transport(const struct cyt_provider_transport *transpo
     transport_installed = true;
 }
 
+/* A read the provider failed closed across a transport-epoch step (SLVERR) is repeated once in the
+ * new epoch: provider register reads have no side effects, and the epoch steps once per binding
+ * change. See struct cyt_provider_transport. */
 static bool read32(cyt_provider *provider, uint16_t offset, uint32_t *value) {
-    return provider->transport.read32(provider->transport.context, offset, value);
+    unsigned attempt;
+    for (attempt = 0u; attempt < 2u; ++attempt) {
+        if (provider->transport.read32(provider->transport.context, offset, value)) {
+            return true;
+        }
+        provider->bus_error = provider->transport.read_error != (void *)0
+                                  ? provider->transport.read_error(provider->transport.context)
+                                  : CYT_PROVIDER_BUS_ERROR;
+        if (provider->bus_error != CYT_PROVIDER_SLVERR) {
+            provider->bus_error = CYT_PROVIDER_BUS_ERROR;
+            return false;
+        }
+    }
+    return false;
 }
 
 static bool write32(cyt_provider *provider, uint16_t offset, uint32_t value) {
-    return provider->transport.write32(provider->transport.context, offset, value);
+    if (provider->transport.write32(provider->transport.context, offset, value)) {
+        return true;
+    }
+    provider->bus_error = CYT_PROVIDER_BUS_ERROR;
+    return false;
+}
+
+/* The result for a failed transport access: CYT_PROVIDER_SLVERR after a read that failed closed
+ * twice across transport-epoch steps, CYT_PROVIDER_BUS_ERROR otherwise. */
+static enum cyt_provider_result bus_failure(const cyt_provider *provider) {
+    return provider->bus_error == CYT_PROVIDER_SLVERR ? CYT_PROVIDER_SLVERR
+                                                      : CYT_PROVIDER_BUS_ERROR;
 }
 
 static enum cyt_provider_result wait_again(struct cyt_provider_wait *wait) {
@@ -76,7 +104,7 @@ static enum cyt_provider_result command_result(uint32_t result) {
 static enum cyt_provider_result read_last_result(cyt_provider *provider) {
     uint32_t value;
     if (!read32(provider, CYT_REG_LAST_COMMAND, &value)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     return command_result(value);
 }
@@ -89,7 +117,7 @@ static enum cyt_provider_result require_session(cyt_provider *provider) {
     }
     if (!read32(provider, CYT_REG_STATUS, &status) ||
         !read32(provider, CYT_REG_ACTIVE_GENERATION, &generation)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     if ((status & CYT_STATUS_ABORTED) != 0u) {
         return CYT_PROVIDER_RECOVERY_REQUIRED;
@@ -154,7 +182,7 @@ enum cyt_provider_result cyt_provider_open(
         !read32(&singleton, CYT_REG_STREAM_SHAPE, &stream_shape) ||
         !read32(&singleton, CYT_REG_QUEUE_SHAPE, &queue_shape) ||
         !read32(&singleton, CYT_REG_PROVIDER_FEATURES, &features)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(&singleton);
     }
     if (magic != CYT_PROVIDER_MAGIC) {
         return CYT_PROVIDER_NOT_PRESENT;
@@ -172,16 +200,16 @@ enum cyt_provider_result cyt_provider_open(
 
     if (!write32(&singleton, CYT_REG_RUNTIME_ABI, firmware->runtime_abi) ||
         !write32(&singleton, CYT_REG_FIRMWARE_ABI, firmware->firmware_abi)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(&singleton);
     }
     for (index = 0u; index < CYT_PROVIDER_IMAGE_WORDS; ++index) {
         if (!write32(&singleton, (uint16_t)(CYT_REG_IDENTITY_BASE + index * 4u),
                      firmware->image_identity[index])) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(&singleton);
         }
     }
     if (!write32(&singleton, CYT_REG_IDENTITY_COMMIT, CYT_PROVIDER_IDENTITY_COMMIT)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(&singleton);
     }
     if (read_last_result(&singleton) != CYT_PROVIDER_OK ||
         !read32(&singleton, CYT_REG_ENDPOINT_GENERATION, &endpoint_generation) ||
@@ -189,7 +217,7 @@ enum cyt_provider_result cyt_provider_open(
         return CYT_PROVIDER_ABI_MISMATCH;
     }
     if (!write32(&singleton, CYT_REG_FIRMWARE_STATE, 1u)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(&singleton);
     }
 
     singleton.endpoint_generation = endpoint_generation;
@@ -220,7 +248,7 @@ enum cyt_provider_result cyt_provider_refresh_binding(cyt_provider *provider) {
     }
     if (!read32(provider, CYT_REG_STATUS, &status) ||
         !read32(provider, CYT_REG_ACTIVE_GENERATION, &generation)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     if ((status & CYT_STATUS_ABORTED) != 0u) {
         return CYT_PROVIDER_RECOVERY_REQUIRED;
@@ -229,7 +257,7 @@ enum cyt_provider_result cyt_provider_refresh_binding(cyt_provider *provider) {
         return CYT_PROVIDER_UNBOUND;
     }
     if (!write32(provider, CYT_REG_COMMAND_GENERATION, generation)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     result = read_last_result(provider);
     if (result != CYT_PROVIDER_OK) {
@@ -254,7 +282,7 @@ enum cyt_provider_result cyt_provider_read_status(
         !read32(provider, CYT_REG_ACTIVE_GENERATION, &status->binding_generation) ||
         !read32(provider, CYT_REG_FAULT, &status->fault_code)) {
         return provider == (void *)0 || status == (void *)0 ? CYT_PROVIDER_INVALID_ARGUMENT
-                                                            : CYT_PROVIDER_BUS_ERROR;
+                                                            : bus_failure(provider);
     }
     status->available = (raw & CYT_STATUS_AVAILABLE) != 0u;
     status->healthy = (raw & CYT_STATUS_HEALTHY) != 0u;
@@ -302,7 +330,7 @@ enum cyt_provider_result cyt_provider_receive(
     }
     for (;;) {
         if (!read32(provider, CYT_REG_RX_STATUS, &rx_status)) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         if ((rx_status & CYT_RX_EMPTY) == 0u) {
             break;
@@ -316,7 +344,7 @@ enum cyt_provider_result cyt_provider_receive(
         !read32(provider, CYT_REG_RX_GENERATION, &generation_before) ||
         !read32(provider, CYT_REG_RX_BEATS, &beats) ||
         !read32(provider, CYT_REG_RX_BYTES, &bytes)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     if (generation_before != provider->binding_generation || beats == 0u ||
         beats > provider->maximum_packet_beats ||
@@ -332,14 +360,14 @@ enum cyt_provider_result cyt_provider_receive(
     if (provider->rx_nonzero_beats) {
         if (!read32(provider, CYT_REG_RX_NONZERO_BEATS_LO, &occupied_low) ||
             !read32(provider, CYT_REG_RX_NONZERO_BEATS_HI, &occupied_high)) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         occupancy_known = true;
     }
     for (beat = 0u; beat < beats; ++beat) {
         uint32_t attribute;
         if (!read32(provider, (uint16_t)(CYT_RX_ATTR_BASE + beat * 4u), &attribute)) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         metadata->beat_id[beat] = (uint8_t)(attribute & UINT32_C(0x3f));
         if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
@@ -356,7 +384,7 @@ enum cyt_provider_result cyt_provider_receive(
             if (occupancy_known && !beat_occupied(occupied_low, occupied_high, beat)) {
                 value = 0u;
             } else if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
-                return CYT_PROVIDER_BUS_ERROR;
+                return bus_failure(provider);
             }
             store_word_le(output + offset, bytes - offset < 4u ? bytes - offset : 4u, value);
         }
@@ -366,7 +394,7 @@ enum cyt_provider_result cyt_provider_receive(
         return CYT_PROVIDER_STALE;
     }
     if (!write32(provider, CYT_REG_RX_POP, token)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     return read_last_result(provider);
 }
@@ -412,7 +440,7 @@ enum cyt_provider_result cyt_provider_send(
     }
     for (;;) {
         if (!read32(provider, CYT_REG_TX_STATUS, &tx_status)) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         if ((tx_status & CYT_TX_FULL) == 0u) {
             break;
@@ -424,14 +452,14 @@ enum cyt_provider_result cyt_provider_send(
     }
     if (!read32(provider, CYT_REG_TX_TOKEN, &token) ||
         !write32(provider, CYT_REG_TX_BEATS, (uint32_t)beats)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     if (provider->tx_defaults && uniform_beat_ids(metadata, beats)) {
         /* The stage defaults supply zero data lanes, full keep words and the packet
          * identity, so only the nonzero words and the keep of a partial beat are written. */
         if (!write32(provider, CYT_REG_TX_DEFAULTS,
                      CYT_TX_DEFAULTS_ENABLE | (uint32_t)metadata->beat_id[0])) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         for (beat = 0u; beat < beats; ++beat) {
             const size_t remaining = length - beat * 64u;
@@ -443,7 +471,7 @@ enum cyt_provider_result cyt_provider_send(
                 const uint32_t value = available == 0u ? 0u : load_word_le(input + offset, available);
                 if (value != 0u &&
                     !write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), value)) {
-                    return CYT_PROVIDER_BUS_ERROR;
+                    return bus_failure(provider);
                 }
             }
             if (valid < 64u) {
@@ -451,7 +479,7 @@ enum cyt_provider_result cyt_provider_send(
                 if (!write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u), (uint32_t)keep) ||
                     !write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u + 4u),
                              (uint32_t)(keep >> 32u))) {
-                    return CYT_PROVIDER_BUS_ERROR;
+                    return bus_failure(provider);
                 }
             }
         }
@@ -470,7 +498,7 @@ enum cyt_provider_result cyt_provider_send(
                     (length - offset < 4u ? length - offset : 4u) : 0u;
                 const uint32_t value = available == 0u ? 0u : load_word_le(input + offset, available);
                 if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), value)) {
-                    return CYT_PROVIDER_BUS_ERROR;
+                    return bus_failure(provider);
                 }
             }
             keep = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - UINT64_C(1);
@@ -480,12 +508,12 @@ enum cyt_provider_result cyt_provider_send(
                 !write32(provider, (uint16_t)(CYT_TX_ATTR_BASE + beat * 4u),
                          (uint32_t)metadata->beat_id[beat] |
                          (beat + 1u == beats ? UINT32_C(1) << 6u : 0u))) {
-                return CYT_PROVIDER_BUS_ERROR;
+                return bus_failure(provider);
             }
         }
     }
     if (!write32(provider, CYT_REG_TX_COMMIT, token)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     return read_last_result(provider);
 }
@@ -496,7 +524,7 @@ enum cyt_provider_result cyt_provider_send(
 static enum cyt_provider_result mmio_token_for_submit(cyt_provider *provider, uint32_t *token) {
     if (!provider->mmio_token_known) {
         if (!read32(provider, CYT_REG_MMIO_TOKEN, &provider->mmio_token)) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         provider->mmio_token_known = true;
     }
@@ -513,7 +541,7 @@ static enum cyt_provider_result wait_mmio(
     enum cyt_provider_result result;
     for (;;) {
         if (!read32(provider, CYT_REG_MMIO_STATUS, &status)) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         if ((status & CYT_MMIO_DONE) != 0u) {
             break;
@@ -530,12 +558,12 @@ static enum cyt_provider_result wait_mmio(
         uint32_t high;
         if (!read32(provider, CYT_REG_MMIO_READ_LO, &low) ||
             !read32(provider, CYT_REG_MMIO_READ_HI, &high)) {
-            return CYT_PROVIDER_BUS_ERROR;
+            return bus_failure(provider);
         }
         *read_value = (uint64_t)low | ((uint64_t)high << 32u);
     }
     if (!write32(provider, CYT_REG_MMIO_ACK, token)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     provider->mmio_token = token + 1u;
     return result;
@@ -563,7 +591,7 @@ enum cyt_provider_result cyt_provider_app_read64(
         !write32(provider, CYT_REG_MMIO_OPERATION, 0u) ||
         !write32(provider, CYT_REG_MMIO_SUBMIT, token)) {
         provider->mmio_token_known = false;
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     result = read_last_result(provider);
     if (result != CYT_PROVIDER_OK) {
@@ -598,7 +626,7 @@ enum cyt_provider_result cyt_provider_app_write64(
         !write32(provider, CYT_REG_MMIO_OPERATION, ((uint32_t)byte_strobe << 1u) | 1u) ||
         !write32(provider, CYT_REG_MMIO_SUBMIT, token)) {
         provider->mmio_token_known = false;
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     result = read_last_result(provider);
     if (result != CYT_PROVIDER_OK) {
@@ -614,7 +642,7 @@ enum cyt_provider_result cyt_provider_set_idle(cyt_provider *provider, bool idle
     }
     return write32(provider, CYT_REG_FIRMWARE_STATE, idle ? 1u : 0u)
                ? CYT_PROVIDER_OK
-               : CYT_PROVIDER_BUS_ERROR;
+               : bus_failure(provider);
 }
 
 enum cyt_provider_result cyt_provider_ack_quiesce(cyt_provider *provider) {
@@ -623,7 +651,7 @@ enum cyt_provider_result cyt_provider_ack_quiesce(cyt_provider *provider) {
         return result;
     }
     if (!write32(provider, CYT_REG_QUIESCE_ACK, provider->binding_generation)) {
-        return CYT_PROVIDER_BUS_ERROR;
+        return bus_failure(provider);
     }
     return read_last_result(provider);
 }
@@ -640,5 +668,5 @@ enum cyt_provider_result cyt_provider_report_fault(
             (((uint32_t)detail & UINT32_C(0x3fff)) << 2u) | UINT32_C(2);
     return write32(provider, CYT_REG_FIRMWARE_STATE, value)
                ? CYT_PROVIDER_OK
-               : CYT_PROVIDER_BUS_ERROR;
+               : bus_failure(provider);
 }
