@@ -8,6 +8,8 @@
  *   0  one load or store per word (default)
  *   1  LDM/STM of eight words, so the core issues one AXI burst per eight words
  *   2  LPD DMA (ADMA) channels copy between TCM and the provider window
+ *   3  as 1, with the RX data and keep/attribute pages mapped Normal non-cacheable by
+ *      the MPU (the background region keeps the default map elsewhere)
  * The provider window is reached through a 32-bit AXI4-Lite boundary that splits a
  * burst into single-word accesses, so a burst saves the round trips between the core
  * and the PL, not the provider accesses. The RX data and attribute reads have no side
@@ -84,7 +86,9 @@ static void copy_words_out(uint16_t offset, const uint32_t *data, size_t words) 
 }
 #endif
 
-#if CYT_PROVIDER_R5_BLOCKS == 1 && !defined(CYT_PROVIDER_R5_HOST_MODEL)
+#define R5_BURST_BLOCKS (CYT_PROVIDER_R5_BLOCKS == 1 || CYT_PROVIDER_R5_BLOCKS == 3)
+
+#if R5_BURST_BLOCKS && !defined(CYT_PROVIDER_R5_HOST_MODEL)
 /* One LDM or STM of eight registers per eight words. Block offsets are 8-byte aligned,
  * so every 64-bit beat of the burst carries two whole words. */
 static bool r5_read_blocks(void *context, const struct cyt_provider_block *blocks, size_t count) {
@@ -125,6 +129,27 @@ static bool r5_write_blocks(void *context, const struct cyt_provider_block *bloc
         copy_words_out((uint16_t)((uintptr_t)target - PROVIDER_BASE), source, words);
     }
     return true;
+}
+#endif
+
+#if CYT_PROVIDER_R5_BLOCKS == 3 && !defined(CYT_PROVIDER_R5_HOST_MODEL)
+/* MPU regions 0 and 1 map the 4 KiB RX data page (0x1000) and the RX keep/attribute page
+ * (0x2000) as Normal non-cacheable, privileged read-only, execute-never. */
+static void mpu_map_rx_normal(void) {
+    const uint32_t access = (UINT32_C(1) << 12) | (UINT32_C(5) << 8) | (UINT32_C(1) << 3);
+    const uint32_t size_4k_enabled = (UINT32_C(11) << 1) | 1u;
+    uint32_t control;
+    uint32_t region;
+    for (region = 0u; region < 2u; ++region) {
+        const uint32_t base = PROVIDER_BASE + UINT32_C(0x1000) * (region + 1u);
+        __asm__ volatile("mcr p15, 0, %0, c6, c2, 0" : : "r"(region));
+        __asm__ volatile("mcr p15, 0, %0, c6, c1, 0" : : "r"(base));
+        __asm__ volatile("mcr p15, 0, %0, c6, c1, 4" : : "r"(access));
+        __asm__ volatile("mcr p15, 0, %0, c6, c1, 2" : : "r"(size_4k_enabled));
+    }
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(control));
+    control |= (UINT32_C(1) << 17) | 1u; /* background region, MPU enable */
+    __asm__ volatile("dsb sy\n\tmcr p15, 0, %0, c1, c0, 0\n\tisb" : : "r"(control) : "memory");
 }
 #endif
 
@@ -260,7 +285,7 @@ void cyt_provider_install_r5_transport(void) {
         .context = (void *)0,
         .read32 = r5_read32,
         .write32 = r5_write32,
-#if CYT_PROVIDER_R5_BLOCKS == 1 && !defined(CYT_PROVIDER_R5_HOST_MODEL)
+#if R5_BURST_BLOCKS && !defined(CYT_PROVIDER_R5_HOST_MODEL)
         .read_blocks = r5_read_blocks,
         .write_blocks = r5_write_blocks,
 #elif CYT_PROVIDER_R5_BLOCKS == 2
@@ -270,6 +295,8 @@ void cyt_provider_install_r5_transport(void) {
     };
 #if CYT_PROVIDER_R5_BLOCKS == 2
     adma_initialize();
+#elif CYT_PROVIDER_R5_BLOCKS == 3 && !defined(CYT_PROVIDER_R5_HOST_MODEL)
+    mpu_map_rx_normal();
 #endif
     cyt_provider_install_transport(&transport);
 }
