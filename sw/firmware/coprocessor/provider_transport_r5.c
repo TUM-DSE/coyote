@@ -343,6 +343,26 @@ static bool r5_read_blocks(void *context, const struct cyt_provider_block *block
     return adma_blocks(blocks, count, false);
 }
 
+/* CYT_PROVIDER_R5_RECEIVE_DMA=0: the partial receive reads its blocks synchronously with
+ * register blocks (load-multiples) when it finishes, not by DMA. Each DMA channel costs its
+ * register writes and status reads, which a short block does not repay. */
+#ifndef CYT_PROVIDER_R5_RECEIVE_DMA
+#define CYT_PROVIDER_R5_RECEIVE_DMA 1
+#endif
+#if !CYT_PROVIDER_R5_RECEIVE_DMA
+static bool r5_read_register_blocks(void *context, const struct cyt_provider_block *blocks,
+                                    size_t count) {
+    size_t block;
+    for (block = 0u; block < count; ++block) {
+        if (!r5_read_registers(context, blocks[block].offset, blocks[block].words,
+                               blocks[block].data)) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 /* Asynchronous reads: the channels of adma_blocks, started without waiting. Finish reads
  * the words the DMA does not move and then waits for every started channel.
  * CYT_PROVIDER_R5_RECEIVE_ARLEN sets the read burst length minus one of these copies (15,
@@ -354,7 +374,9 @@ static bool r5_read_blocks(void *context, const struct cyt_provider_block *block
 #define ADMA_RECEIVE_DATA_ATTR                                                       \
     ((ADMA_DATA_ATTR_VALUE & ~(UINT32_C(0xf) << 14)) |                              \
      ((uint32_t)CYT_PROVIDER_R5_RECEIVE_ARLEN << 14))
+#if CYT_PROVIDER_R5_RECEIVE_DMA
 static bool adma_read_started[ADMA_CHANNELS];
+
 
 static bool r5_start_read_blocks(void *context, const struct cyt_provider_block *blocks,
                                  size_t count) {
@@ -409,6 +431,7 @@ static bool r5_finish_read_blocks(void *context, const struct cyt_provider_block
     R5_DSB();
     return ok;
 }
+#endif
 
 static bool r5_write_blocks(void *context, const struct cyt_provider_block *blocks, size_t count) {
     (void)context;
@@ -428,8 +451,12 @@ void cyt_provider_install_r5_transport(void) {
 #elif CYT_PROVIDER_R5_BLOCKS == 2
         .read_blocks = r5_read_blocks,
         .write_blocks = r5_write_blocks,
+#if CYT_PROVIDER_R5_RECEIVE_DMA
         .start_read_blocks = r5_start_read_blocks,
         .finish_read_blocks = r5_finish_read_blocks,
+#else
+        .finish_read_blocks = r5_read_register_blocks,
+#endif
 #endif
     };
 #if CYT_PROVIDER_R5_BLOCKS == 2

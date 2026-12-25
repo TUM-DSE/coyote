@@ -472,7 +472,8 @@ static void check_partial_receive(bool blocks, bool header_only, uint32_t dma_wo
         assert(buffer[index] == (header_only && index >= 96u ? 0xa5 : pattern(index, 1u)));
     }
     assert(buffer[REQUEST_BYTES] == 0xa5);
-    assert(provider.dma_words == dma_words);
+    /* Without receive DMA the blocks are read by the core. */
+    assert(provider.dma_words == (CYT_PROVIDER_R5_RECEIVE_DMA ? dma_words : 0u));
     printf("partial receive (%s, %s): %u DMA words, %u single accesses\n",
            blocks ? "DMA" : "words", header_only ? "header and syndrome" : "whole packet",
            provider.dma_words, provider.single_accesses);

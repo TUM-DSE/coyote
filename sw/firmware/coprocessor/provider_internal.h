@@ -25,7 +25,8 @@ struct cyt_provider_transport {
     bool (*read_registers)(void *context, uint16_t offset, size_t words, uint32_t *values);
     /* Optional asynchronous block reads (as read_blocks): start_read_blocks starts the
      * copies, finish_read_blocks, called with the same blocks, completes them. The block
-     * memory is undefined in between. */
+     * memory is undefined in between. finish_read_blocks alone reads the blocks of a
+     * partial receive synchronously at finish. */
     bool (*start_read_blocks)(void *context, const struct cyt_provider_block *blocks,
                               size_t count);
     bool (*finish_read_blocks)(void *context, const struct cyt_provider_block *blocks,

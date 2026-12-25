@@ -624,6 +624,13 @@ static bool asynchronous_reads(const cyt_provider *provider) {
            provider->transport.finish_read_blocks != (void *)0;
 }
 
+/* A transport with finish_read_blocks but no start_read_blocks reads the receive's blocks
+ * synchronously with it at finish. */
+static bool finish_only_reads(const cyt_provider *provider) {
+    return provider->transport.start_read_blocks == (void *)0 &&
+           provider->transport.finish_read_blocks != (void *)0;
+}
+
 enum cyt_provider_result cyt_provider_receive_start(
     cyt_provider *provider,
     struct cyt_provider_receive *receive,
@@ -673,7 +680,7 @@ enum cyt_provider_result cyt_provider_receive_finish(
     }
     count = receive_blocks_of(receive, blocks);
     receive->started = false;
-    if (asynchronous_reads(provider)) {
+    if (asynchronous_reads(provider) || finish_only_reads(provider)) {
         copied = provider->transport.finish_read_blocks(provider->transport.context, blocks,
                                                         count);
     } else if (provider->transport.read_blocks != (void *)0) {
