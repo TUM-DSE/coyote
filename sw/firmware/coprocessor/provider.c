@@ -264,6 +264,56 @@ enum cyt_provider_result cyt_provider_read_status(
     return CYT_PROVIDER_OK;
 }
 
+/* Reads the head packet as two blocks: the RX attribute words and the RX data window,
+ * which holds the packet bytes contiguously from its base. */
+static enum cyt_provider_result receive_blocks(
+    cyt_provider *provider,
+    uint8_t *output,
+    uint32_t bytes,
+    uint32_t beats,
+    struct cyt_provider_packet_metadata *metadata) {
+    uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
+    const struct cyt_provider_block blocks[2] = {
+        {CYT_RX_ATTR_BASE, (uint16_t)beats, attributes},
+        {CYT_RX_DATA_BASE, (uint16_t)(bytes / 4u), (uint32_t *)(void *)output},
+    };
+    const uint32_t tail = bytes & ~(uint32_t)3u;
+    uint32_t beat;
+    if (!provider->transport.read_blocks(provider->transport.context, blocks, 2u)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    if (tail != bytes) {
+        uint32_t value;
+        if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + tail), &value)) {
+            return CYT_PROVIDER_BUS_ERROR;
+        }
+        store_word_le(output + tail, bytes - tail, value);
+    }
+    for (beat = 0u; beat < beats; ++beat) {
+        metadata->beat_id[beat] = (uint8_t)(attributes[beat] & UINT32_C(0x3f));
+        if (((attributes[beat] >> 6u) & 1u) != (beat + 1u == beats)) {
+            return CYT_PROVIDER_PROTOCOL_ERROR;
+        }
+    }
+    return CYT_PROVIDER_OK;
+}
+
+/* Pops the head packet after checking that the binding did not change during the read. */
+static enum cyt_provider_result pop_received(
+    cyt_provider *provider,
+    uint32_t generation_before,
+    uint32_t token) {
+    uint32_t generation_after;
+    if (!read32(provider, CYT_REG_ACTIVE_GENERATION, &generation_after) ||
+        generation_after != generation_before) {
+        return CYT_PROVIDER_STALE;
+    }
+    if (!write32(provider, CYT_REG_RX_POP, token)) {
+        return CYT_PROVIDER_BUS_ERROR;
+    }
+    return read_last_result(provider);
+}
+
 enum cyt_provider_result cyt_provider_receive(
     cyt_provider *provider,
     void *buffer,
@@ -274,7 +324,6 @@ enum cyt_provider_result cyt_provider_receive(
     uint32_t rx_status;
     uint32_t token;
     uint32_t generation_before;
-    uint32_t generation_after;
     uint32_t beats;
     uint32_t bytes;
     size_t beat;
@@ -319,60 +368,33 @@ enum cyt_provider_result cyt_provider_receive(
         return CYT_PROVIDER_BUFFER_TOO_SMALL;
     }
     if (block_reads(provider, output)) {
-        /* The RX data window holds the packet bytes contiguously from its base. */
-        uint32_t attributes[CYT_PROVIDER_MAX_PACKET_BEATS];
-        const struct cyt_provider_block blocks[2] = {
-            {CYT_RX_ATTR_BASE, (uint16_t)beats, attributes},
-            {CYT_RX_DATA_BASE, (uint16_t)(bytes / 4u), (uint32_t *)(void *)output},
-        };
-        if (!provider->transport.read_blocks(provider->transport.context, blocks, 2u)) {
+        result = receive_blocks(provider, output, bytes, beats, metadata);
+        return result == CYT_PROVIDER_OK ? pop_received(provider, generation_before, token)
+                                         : result;
+    }
+    for (beat = 0u; beat < beats; ++beat) {
+        uint32_t attribute;
+        if (!read32(provider, (uint16_t)(CYT_RX_ATTR_BASE + beat * 4u), &attribute)) {
             return CYT_PROVIDER_BUS_ERROR;
         }
-        if ((bytes & 3u) != 0u) {
+        metadata->beat_id[beat] = (uint8_t)(attribute & UINT32_C(0x3f));
+        if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
+            return CYT_PROVIDER_PROTOCOL_ERROR;
+        }
+        for (word = 0u; word < 16u; ++word) {
+            const size_t offset = beat * 64u + word * 4u;
             uint32_t value;
-            if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + (bytes & ~(uint32_t)3u)), &value)) {
+            /* Words past the packet end carry no data; the RX data read has no side effect. */
+            if (offset >= bytes) {
+                continue;
+            }
+            if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
                 return CYT_PROVIDER_BUS_ERROR;
             }
-            store_word_le(output + (bytes & ~(uint32_t)3u), bytes & 3u, value);
-        }
-        for (beat = 0u; beat < beats; ++beat) {
-            metadata->beat_id[beat] = (uint8_t)(attributes[beat] & UINT32_C(0x3f));
-            if (((attributes[beat] >> 6u) & 1u) != (beat + 1u == beats)) {
-                return CYT_PROVIDER_PROTOCOL_ERROR;
-            }
-        }
-    } else {
-        for (beat = 0u; beat < beats; ++beat) {
-            uint32_t attribute;
-            if (!read32(provider, (uint16_t)(CYT_RX_ATTR_BASE + beat * 4u), &attribute)) {
-                return CYT_PROVIDER_BUS_ERROR;
-            }
-            metadata->beat_id[beat] = (uint8_t)(attribute & UINT32_C(0x3f));
-            if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
-                return CYT_PROVIDER_PROTOCOL_ERROR;
-            }
-            for (word = 0u; word < 16u; ++word) {
-                const size_t offset = beat * 64u + word * 4u;
-                uint32_t value;
-                /* Words past the packet end carry no data; the RX data read has no side effect. */
-                if (offset >= bytes) {
-                    continue;
-                }
-                if (!read32(provider, (uint16_t)(CYT_RX_DATA_BASE + offset), &value)) {
-                    return CYT_PROVIDER_BUS_ERROR;
-                }
-                store_word_le(output + offset, bytes - offset < 4u ? bytes - offset : 4u, value);
-            }
+            store_word_le(output + offset, bytes - offset < 4u ? bytes - offset : 4u, value);
         }
     }
-    if (!read32(provider, CYT_REG_ACTIVE_GENERATION, &generation_after) ||
-        generation_after != generation_before) {
-        return CYT_PROVIDER_STALE;
-    }
-    if (!write32(provider, CYT_REG_RX_POP, token)) {
-        return CYT_PROVIDER_BUS_ERROR;
-    }
-    return read_last_result(provider);
+    return pop_received(provider, generation_before, token);
 }
 
 /* Stages a packet as at most four blocks: the full beats straight from the buffer, the
@@ -476,33 +498,34 @@ enum cyt_provider_result cyt_provider_send(
         if (result != CYT_PROVIDER_OK) {
             return result;
         }
-    } else {
-        for (beat = 0u; beat < beats; ++beat) {
-            uint64_t keep;
-            const size_t remaining = length - beat * 64u;
-            const size_t valid = remaining < 64u ? remaining : 64u;
-            if (metadata->beat_id[beat] >= 64u) {
-                (void)write32(provider, CYT_REG_TX_CANCEL, token);
-                return CYT_PROVIDER_INVALID_ARGUMENT;
-            }
-            for (word = 0u; word < 16u; ++word) {
-                const size_t offset = beat * 64u + word * 4u;
-                const size_t available = offset < length ?
-                    (length - offset < 4u ? length - offset : 4u) : 0u;
-                const uint32_t value = available == 0u ? 0u : load_word_le(input + offset, available);
-                if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), value)) {
-                    return CYT_PROVIDER_BUS_ERROR;
-                }
-            }
-            keep = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - UINT64_C(1);
-            if (!write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u), (uint32_t)keep) ||
-                !write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u + 4u),
-                         (uint32_t)(keep >> 32u)) ||
-                !write32(provider, (uint16_t)(CYT_TX_ATTR_BASE + beat * 4u),
-                         (uint32_t)metadata->beat_id[beat] |
-                         (beat + 1u == beats ? UINT32_C(1) << 6u : 0u))) {
+        return write32(provider, CYT_REG_TX_COMMIT, token) ? read_last_result(provider)
+                                                           : CYT_PROVIDER_BUS_ERROR;
+    }
+    for (beat = 0u; beat < beats; ++beat) {
+        uint64_t keep;
+        const size_t remaining = length - beat * 64u;
+        const size_t valid = remaining < 64u ? remaining : 64u;
+        if (metadata->beat_id[beat] >= 64u) {
+            (void)write32(provider, CYT_REG_TX_CANCEL, token);
+            return CYT_PROVIDER_INVALID_ARGUMENT;
+        }
+        for (word = 0u; word < 16u; ++word) {
+            const size_t offset = beat * 64u + word * 4u;
+            const size_t available = offset < length ?
+                (length - offset < 4u ? length - offset : 4u) : 0u;
+            const uint32_t value = available == 0u ? 0u : load_word_le(input + offset, available);
+            if (!write32(provider, (uint16_t)(CYT_TX_DATA_BASE + offset), value)) {
                 return CYT_PROVIDER_BUS_ERROR;
             }
+        }
+        keep = valid == 64u ? UINT64_MAX : (UINT64_C(1) << valid) - UINT64_C(1);
+        if (!write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u), (uint32_t)keep) ||
+            !write32(provider, (uint16_t)(CYT_TX_KEEP_BASE + beat * 8u + 4u),
+                     (uint32_t)(keep >> 32u)) ||
+            !write32(provider, (uint16_t)(CYT_TX_ATTR_BASE + beat * 4u),
+                     (uint32_t)metadata->beat_id[beat] |
+                     (beat + 1u == beats ? UINT32_C(1) << 6u : 0u))) {
+            return CYT_PROVIDER_BUS_ERROR;
         }
     }
     if (!write32(provider, CYT_REG_TX_COMMIT, token)) {
