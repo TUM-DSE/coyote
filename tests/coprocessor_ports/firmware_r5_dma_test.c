@@ -465,9 +465,15 @@ static void receive_on(cyt_provider *opened) {
     struct cyt_provider_wait wait = {.polls_left = 1u};
     size_t length;
     size_t index;
+    enum cyt_provider_result result;
+    unsigned polls = 0u;
     load_request(REQUEST_BYTES);
-    assert(cyt_provider_receive(opened, buffer, sizeof(buffer), &length, &metadata, &wait) ==
-           CYT_PROVIDER_OK);
+    /* As the service does: poll until the request is delivered. */
+    do {
+        wait.polls_left = 1u;
+        result = cyt_provider_receive(opened, buffer, sizeof(buffer), &length, &metadata, &wait);
+    } while (result == CYT_PROVIDER_WOULD_BLOCK && ++polls < 8u);
+    assert(result == CYT_PROVIDER_OK);
     assert(length == REQUEST_BYTES);
     for (index = 0u; index < REQUEST_BYTES; ++index) {
         assert(buffer[index] == request_byte(index));

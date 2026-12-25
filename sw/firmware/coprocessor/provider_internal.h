@@ -28,11 +28,12 @@ struct cyt_provider_transport {
     bool (*read_blocks)(void *context, const struct cyt_provider_block *blocks, size_t count);
     bool (*write_blocks)(void *context, const struct cyt_provider_block *blocks, size_t count);
     /* Optional background fills. fill_start registers the fills and may begin them;
-     * fill_advance moves them on without waiting (all: issue everything left); fill_wait
-     * returns when all have completed, with their status. With them, the provider stages
-     * the next response's constant words between requests. */
+     * fill_advance moves them on without waiting (all: issue everything left) and reports
+     * whether any is still outstanding; fill_wait returns when all have completed, with
+     * their status. With them, the provider stages the next response's constant words
+     * between requests. */
     bool (*fill_start)(void *context, const struct cyt_provider_fill *fills, size_t count);
-    void (*fill_advance)(void *context, bool all);
+    bool (*fill_advance)(void *context, bool all);
     bool (*fill_wait)(void *context);
 };
 

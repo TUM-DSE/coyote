@@ -345,8 +345,9 @@ static bool r5_fill_start(void *context, const struct cyt_provider_fill *fills, 
     return true;
 }
 
-static void r5_fill_advance(void *context, bool all) {
+static bool r5_fill_advance(void *context, bool all) {
     unsigned index;
+    bool outstanding = false;
     (void)context;
     for (index = 0u; index < ADMA_FILL_CHANNELS; ++index) {
         struct adma_fill *fill = &adma_fills[index];
@@ -376,7 +377,9 @@ static void r5_fill_advance(void *context, bool all) {
             fill->words -= words;
             fill->running = true;
         }
+        outstanding = outstanding || fill->running || fill->words != 0u;
     }
+    return outstanding;
 }
 
 static bool r5_fill_wait(void *context) {

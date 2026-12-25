@@ -1,6 +1,13 @@
 #include "provider_internal.h"
 #include "provider_protocol.h"
 
+/* 1: while a pre-staged fill runs, receive polls and status reads leave the provider
+ * alone (status reads return the last status), so the fill has the provider port to
+ * itself; a request, quiesce or rebind is then seen when the fill ends. */
+#ifndef CYT_PROVIDER_QUIET_FILL
+#define CYT_PROVIDER_QUIET_FILL 0
+#endif
+
 struct cyt_provider {
     struct cyt_provider_transport transport;
     uint32_t endpoint_generation;
@@ -11,6 +18,9 @@ struct cyt_provider {
      * or (prestage_due) one to open at the next receive. */
     bool prestaged;
     bool prestage_due;
+    /* The last status read, returned while a quiet fill runs. */
+    struct cyt_provider_status last_status;
+    bool last_status_valid;
     uint32_t prestage_token;
     size_t prestage_length;
     uint8_t prestage_id;
@@ -230,6 +240,7 @@ enum cyt_provider_result cyt_provider_open(
     singleton.opened = false;
     singleton.prestaged = false;
     singleton.prestage_due = false;
+    singleton.last_status_valid = false;
     singleton.binding_generation = 0u;
     if (!read32(&singleton, CYT_REG_MAGIC, &magic) ||
         !read32(&singleton, CYT_REG_VERSION, &version) ||
@@ -325,6 +336,12 @@ enum cyt_provider_result cyt_provider_read_status(
     cyt_provider *provider,
     struct cyt_provider_status *status) {
     uint32_t raw;
+    if (CYT_PROVIDER_QUIET_FILL && provider != (void *)0 && status != (void *)0 &&
+        provider->opened && provider->prestaged && provider->last_status_valid &&
+        provider->transport.fill_advance(provider->transport.context, false)) {
+        *status = provider->last_status;
+        return CYT_PROVIDER_OK;
+    }
     if (provider == (void *)0 || status == (void *)0 || !provider->opened ||
         !read32(provider, CYT_REG_STATUS, &raw) ||
         !read32(provider, CYT_REG_ENDPOINT_GENERATION, &status->endpoint_generation) ||
@@ -341,6 +358,8 @@ enum cyt_provider_result cyt_provider_read_status(
     status->quiesce_acknowledged = (raw & CYT_STATUS_QUIESCE_ACK) != 0u;
     status->idle = (raw & CYT_STATUS_IDLE) != 0u;
     status->aborted = (raw & CYT_STATUS_ABORTED) != 0u;
+    provider->last_status = *status;
+    provider->last_status_valid = true;
     return CYT_PROVIDER_OK;
 }
 
@@ -395,7 +414,7 @@ static enum cyt_provider_result pop_received(
     }
     result = read_last_result(provider);
     if (provider->prestaged) {
-        provider->transport.fill_advance(provider->transport.context, true);
+        (void)provider->transport.fill_advance(provider->transport.context, true);
     }
     return result;
 }
@@ -428,8 +447,10 @@ enum cyt_provider_result cyt_provider_receive(
         prestage(provider, provider->prestage_token, provider->prestage_length,
                  provider->prestage_id);
     }
-    if (provider->prestaged) {
-        provider->transport.fill_advance(provider->transport.context, false);
+    if (provider->prestaged &&
+        provider->transport.fill_advance(provider->transport.context, false) &&
+        CYT_PROVIDER_QUIET_FILL) {
+        return CYT_PROVIDER_WOULD_BLOCK;
     }
     for (;;) {
         if (!read32(provider, CYT_REG_RX_STATUS, &rx_status)) {
