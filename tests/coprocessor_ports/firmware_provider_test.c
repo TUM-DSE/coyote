@@ -797,6 +797,20 @@ static void test_mover_receive_edges(void) {
     mock.mover_armed = false;
     assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
 
+    /* A packet of whole attribute words (4 beats, last in the fourth byte). */
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    load_request(&mock);
+    mock.rx_beats = 4u;
+    mock.rx_bytes = 256u;
+    mock.rx_last[12] = false;
+    mock.rx_last[3] = true;
+    mock.rx_present = true;
+    mover_push(&mock);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(length == 256u && metadata.beat_count == 4u && metadata.beat_id[3] == 9u);
+
     /* A last flag on another beat than the final one is a protocol error. */
     assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
            CYT_PROVIDER_WOULD_BLOCK);

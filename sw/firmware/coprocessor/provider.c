@@ -343,6 +343,7 @@ static enum cyt_provider_result mover_receive(
     uint32_t beats;
     uint32_t bytes;
     uint32_t word;
+    uint32_t final;
 
     if (!provider->mover_rx_armed) {
         const bool configure = address != provider->mover_rx_address ||
@@ -393,16 +394,22 @@ static enum cyt_provider_result mover_receive(
         return CYT_PROVIDER_BUFFER_TOO_SMALL;
     }
     /* Attribute bytes are ID | last << 6, four per word; only the final beat has last. */
-    for (word = 0u; word * 4u < beats; ++word) {
+    final = (beats - 1u) / 4u;
+    for (word = 0u; word < final; ++word) {
         const uint32_t attributes = mover_descriptor[4u + word];
-        const uint32_t valid = beats - word * 4u >= 4u ? UINT32_C(0xffffffff)
-                                                     : (UINT32_C(1) << ((beats - word * 4u) * 8u)) - 1u;
-        const uint32_t last = beats - 1u - word * 4u < 4u
-                                  ? UINT32_C(0x40) << ((beats - 1u - word * 4u) * 8u) : 0u;
-        if ((attributes & valid & UINT32_C(0x40404040)) != last) {
+        if ((attributes & UINT32_C(0x40404040)) != 0u) {
             return CYT_PROVIDER_PROTOCOL_ERROR;
         }
-        ids[word] = attributes & valid & UINT32_C(0x3f3f3f3f);
+        ids[word] = attributes & UINT32_C(0x3f3f3f3f);
+    }
+    {
+        const uint32_t tail = beats - final * 4u;
+        const uint32_t valid = tail == 4u ? UINT32_C(0xffffffff) : (UINT32_C(1) << (tail * 8u)) - 1u;
+        const uint32_t attributes = mover_descriptor[4u + final] & valid;
+        if ((attributes & UINT32_C(0x40404040)) != UINT32_C(0x40) << ((tail - 1u) * 8u)) {
+            return CYT_PROVIDER_PROTOCOL_ERROR;
+        }
+        ids[final] = attributes & UINT32_C(0x3f3f3f3f);
     }
     return CYT_PROVIDER_OK;
 }
@@ -571,18 +578,18 @@ static bool uniform_beat_ids(const struct cyt_provider_packet_metadata *metadata
                              size_t beats) {
     const beat_id_word *ids = (const beat_id_word *)metadata->beat_id;
     const uint32_t pattern = metadata->beat_id[0] * UINT32_C(0x01010101);
+    const size_t full = beats / 4u;
     size_t word;
     if (metadata->beat_id[0] >= 64u) {
         return false;
     }
-    for (word = 0u; word * 4u < beats; ++word) {
-        const uint32_t valid = beats - word * 4u >= 4u ? UINT32_C(0xffffffff)
-                                                     : (UINT32_C(1) << ((beats - word * 4u) * 8u)) - 1u;
-        if (((ids[word] ^ pattern) & valid) != 0u) {
+    for (word = 0u; word < full; ++word) {
+        if (ids[word] != pattern) {
             return false;
         }
     }
-    return true;
+    return beats % 4u == 0u ||
+           ((ids[full] ^ pattern) & ((UINT32_C(1) << ((beats % 4u) * 8u)) - 1u)) == 0u;
 }
 
 enum cyt_provider_result cyt_provider_send(
