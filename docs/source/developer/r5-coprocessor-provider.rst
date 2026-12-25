@@ -109,6 +109,8 @@ features. Bit 31 marks the word as a feature word; an older provider returns
   reads as zero, so firmware may zero-fill it instead of reading it.
 
 * Bit 2, packet mover (``EN_V80_R5_PROVIDER_MOVER=1``, see below).
+* Bit 4, host request window (``EN_V80_R5_PROVIDER_REQUEST_ROUTE=1``, see
+  below). Set only when the shell routes the window.
 
 Base-protocol firmware does not read or write these registers and behaves as
 before.
@@ -152,6 +154,19 @@ transport can translate buffer addresses (``bus_address``). Its send then
 returns once the doorbell is posted and reports the pull's result with the next
 send; the buffer must not change before ``cyt_provider_send_complete`` or the next
 send or receive returns.
+
+Host request window
+-------------------
+
+The optional ``EN_V80_R5_PROVIDER_REQUEST_ROUTE=1`` option (requires
+``EN_V80_R5_PROVIDER=1`` on a V80 shell) routes a 512-bit AXI4 write leg of
+region 0 into the provider's request window. The host writes a request as 64-byte
+beats at a 4 KiB window (driver mapping ``MMAP_REQUEST_WINDOW``, write-combining)
+and then rings a doorbell with the byte count and stream identity. The window
+shares the request stream with the DMA path at packet granularity: a doorbell
+waits while a DMA packet is open, and a window packet holds the stream. The
+driver maps the window only when built with the same option. See the design note
+``REQWIN.md`` for the address map, ordering, errors and the bridge side.
 
 Build flow
 ----------

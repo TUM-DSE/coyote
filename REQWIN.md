@@ -5,28 +5,31 @@ Branch `feat/r5-provider-request-window`, based on `feat/r5-provider-pl-mover` (
 
 ## Scope of this change
 
-Branch `feat/r5-provider-request-window`, based on `feat/r5-provider-pl-mover` (9ae59e8a).
+Branch `feat/r5-provider-wide-request-route-shell`, based on `feat/r5-provider-request-window` (b096a377).
 
-- `hw/hdl/coprocessor/r5_request_window.sv`: the window, parameterised by host width (512 or 64).
-- `hw/hdl/coprocessor/r5_packet_queue_provider.sv`: `REQUEST_WINDOW` (default 0) instantiates the window
-  inside the queue, adds the window's host ports with defaults, feature bit 4, and the error registers 0x1e0–0x1e8.
+- `hw/hdl/coprocessor/r5_request_window.sv`: the window, parameterised by host width (512 or 64). `start_req`/`start_ok`
+  hold a doorbell that starts a packet while a DMA packet is open.
+- `hw/hdl/coprocessor/r5_request_window_axi.sv`: AXI4 512-bit burst front end, with a DECERR read responder.
+- `hw/hdl/coprocessor/r5_packet_queue_provider.sv`: the window and the DMA stream share the queue input,
+  packet by packet (see Arbitration). `REQUEST_WINDOW` (default 0) instantiates the window and sets feature bit 4.
+  A packet start also waits for the previous packet's slot to commit, when the window is built (see Ordering).
 - `hw/hdl/coprocessor/r5_coprocessor_provider_stack.sv`: passes `REQUEST_WINDOW` and the window ports through.
+- `hw/bd/versal/cr_ctrl.tcl`: the 512-bit leg `axi_r5_window` (region 0 provider) on the control crossbar, with
+  the 4 KB segment at `axi_main + 0x0200_0000`. Only with `en_v80_r5_provider_request_route`.
+- `hw/templates/common/shell_ctrl_tmplt.txt`, `shell_top_tmplt.txt`, `dynamic_top_tmplt.txt`: carry the leg into
+  `dynamic_top`, instantiate `r5_request_window_axi` ahead of the provider stack, and connect `request_window_*`
+  with `REQUEST_WINDOW(1)`. Only with the option.
+- `cmake/FindCoyoteHW.cmake`: `EN_V80_R5_PROVIDER_REQUEST_ROUTE` (default 0), exported to `base.tcl` as
+  `en_v80_r5_provider_request_route`. It requires the v80 shell with `EN_V80_R5_PROVIDER=1`, and it is rejected for
+  `BUILD_APP`.
 - `driver/include/coyote_defs.h`, `driver/src/vfpga/vfpga_ops.c`: `MMAP_CTRL_WC` (0x5), a write-combining view of
-  the vFPGA user CSR region. The default `MMAP_CTRL` mapping is unchanged.
-- `sw/include/coyote/cDefs.hpp`: `MMAP_CTRL_WC`.
-- `sw/include/coyote/cRequestWindow.hpp`: `mapRequestWindow(fd, offset)` (write-combining map) and
-  `sendRequestWindow(window, data, bytes, streamId)`.
-- `hw/hdl/coprocessor/r5_request_window_axi.sv` (AXI burst front end), `hw/tests/r5_request_window_tb.sv`, `hw/tests/r5_request_window_axi_tb.sv`, flake check `request-window-rtl`.
+  the vFPGA user CSR region (unchanged from the base). `MMAP_REQUEST_WINDOW` (0x6) maps the 4 KB window write-combining.
+  The mapping is compiled only with `EN_V80_R5_PROVIDER_REQUEST_ROUTE=1` in the driver build (`CYT_R5_REQUEST_ROUTE`).
+- `sw/include/coyote/cDefs.hpp`, `sw/include/coyote/cRequestWindow.hpp`: `mapRequestWindow(fd)` and `sendRequestWindow`.
+- Tests: `hw/tests/r5_request_window_tb.sv`, `hw/tests/r5_request_window_axi_tb.sv`, `hw/tests/r5_request_route_tb.sv`,
+  `tests/coprocessor_ports/request_window_test.cpp`, `tests/shared_configuration/check.py` (option on/off).
 
-Not done, and why:
-- **Shell route.** Nothing in the dynamic or static layer carries a host AXI path to the provider stack.
-  The vFPGA `axi_ctrl` is owned by user logic, and the provider control is driven by the R5 side. The window's
-  host ports are therefore unconnected in `dynamic_top_tmplt.txt`. Connecting them needs a BD/shell change that
-  cannot be validated offline.
-- **Config switch.** No template switch is added. Setting `REQUEST_WINDOW=1` in an image disables the H2C
-  request stream for that provider, so the switch must not be enabled until the shell route exists.
-- **Bridge side.** The micro-blossom exchange and QShell host code are in other repositories and need the
-  window's host mapping first. Nothing is changed there.
+Not in this repository (see Remaining): the QShell flake/coprocessor shell settings and the micro-blossom bridge.
 
 ## Feature bits
 
@@ -39,7 +42,7 @@ Not done, and why:
 | 1 | `RX_NONZERO_BEATS` | all with the feature word |
 | 2 | `MOVER` (`EN_V80_R5_PROVIDER_MOVER`) | feat/r5-provider-pl-mover and later |
 | 3 | `MOVER_RX_SUMMARY` (`EN_V80_R5_PROVIDER_MOVER_SUMMARY`, f51d2dc2) | r5-mover-request-summary, r5-provider-mover-summary-fw, r5-provider-pl-mover-summary |
-| 4 | `REQUEST_WINDOW` (this change) | feat/r5-provider-request-window |
+| 4 | `REQUEST_WINDOW` (this change) | feat/r5-provider-wide-request-route-shell; set only when the shell routes the window |
 
 Bit 8 (`TX_DEFAULTS_ENABLE`) lives in `REG_TX_DEFAULTS`, not in the features word. The window took bit 4 because
 bit 3 is the summary feature.
@@ -86,6 +89,29 @@ An 808 B request is 13 beats (beat 12 carries 40 valid bytes). A 112 B request i
    the final beat, stream ID from the doorbell). The packet queue and the mover then push it into R5 TCM as
    they do for H2C data: same descriptor, same token, same pop.
 
+Packet slots: `rx_tail` (the slot a new packet writes to) advances two cycles after the previous packet's last
+beat. A packet that started in that window would write into the slot just completed. The base queue has this
+race for back-to-back DMA packets with no idle cycle. With `REQUEST_WINDOW=1` a packet start therefore waits for
+the completion pipeline (`rx_completion_capture_valid`, `rx_completion_valid`) to drain. With `REQUEST_WINDOW=0`
+the base timing is unchanged, so the race stays there (see Remaining).
+
+## Arbitration
+
+The window and the DMA stream share the queue input at packet granularity:
+
+- A window packet holds the stream while it streams (`win_sel`, while the window is busy). The DMA stream is not
+  taken then (`s_axis_request_tready` is low).
+- A window doorbell that starts a packet (`start_req`) is accepted only when no DMA packet is open
+  (`start_ok = !rx_packet_open`). While it waits, its AXI response is held, and the DMA packet continues to
+  completion. The window never splits a DMA packet.
+- When the window starts in the cycle a DMA packet is not open, the DMA stream is held for that cycle
+  (`win_take`). The window therefore takes precedence over the next DMA packet, so a steady DMA stream cannot
+  starve the window.
+- Window data beats (not the doorbell) are accepted while a DMA packet is open: data is buffered in the window,
+  not the queue.
+
+The window's own beats are the same stream as the DMA path, so the queue's keep and `tlast` checks apply to both.
+
 ## Request validation and padding
 
 The window does not validate content. It only builds `tkeep` from the doorbell byte count, so the packet
@@ -118,47 +144,48 @@ after a request and clears it with a write to 0x1e0.
 
 ## Feature off
 
-With `REQUEST_WINDOW=0` (default) the window is not instantiated, the feature word is unchanged, the error
-registers answer DECERR, and the request stream comes only from the H2C path. The queue's request stream is the
-same signal as before (`rq_*` is the H2C stream when the parameter is 0).
+With `REQUEST_WINDOW=0` (default, and every build without the route) the window is not instantiated, the feature word
+is unchanged, the error registers answer DECERR, and the request stream is the H2C path, as before. The queue's
+request stream is `s_axis_request_*` in this case.
 
-With `REQUEST_WINDOW=1` the window replaces the H2C request stream for that provider: `s_axis_request_tready`
-is low, so a host that still sends requests by DMA stalls. Enable the window only when the host writes requests
-through the window. `r5_provider_mover_tb` and
+With `REQUEST_WINDOW=1` both paths are accepted: the DMA stream works while the window is idle, and the window
+works while the DMA stream is idle (see Arbitration). Existing testbenches `r5_provider_mover_tb` and
 `r5_packet_queue_provider_tb` run unchanged and pass (flake check `provider-rtl`).
 
 ## Host helper
 
 `sw/include/coyote/cRequestWindow.hpp`:
 
-- `coyote::mapRequestWindow(fd, offset)` maps the vFPGA CSR region with `MMAP_CTRL_WC` and returns the
-  window at `offset` in that region.
+- `coyote::mapRequestWindow(fd)` maps the 4 KB window write-combining (`MMAP_REQUEST_WINDOW`). The driver serves
+  this mapping only when built with `EN_V80_R5_PROVIDER_REQUEST_ROUTE=1`.
 - `coyote::sendRequestWindow(window, data, bytes, streamId)` writes the beats (AVX-512 stores when
   `__AVX512F__`), flushes with `sfence`, and rings the doorbell. It returns false without writing if the
-  request does not fit. Host writes are 64 B; with a 64-bit host path the bridge splits each beat.
+  request does not fit. Host writes are 64 B; the shell route carries them as 512-bit AXI4 bursts.
 
-Compile-checked with `-Wall -Wextra -Werror` (with and without `-mavx512f`); `test.cpp` checks the bytes and the
-doorbell word for 808, 112, 64 and 1024 B.
+`tests/coprocessor_ports/request_window_test.cpp` (flake check `request-window-rtl`) checks the beat bytes, the
+zero padding and the doorbell word for 808, 112, 64 and 1024 B, and the refusal of 0 and 1025 B, with and without
+`-mavx512f`. It needs `-Wno-missing-field-initializers` because `cDefs.hpp` triggers it in existing code.
 
 ## Simulation
 
-`r5_request_window_tb` (Verilator, flake check `request-window-rtl`), three configurations: 512-bit host
-writes, 64-bit split host writes, and `REQUEST_WINDOW=0`. The TB drives the window through the queue's host
-ports and checks TCM through a single-outstanding AXI model.
+- `r5_request_window_tb` (flake check `request-window-rtl`): three configurations: 512-bit host writes, 64-bit split
+  host writes, and `REQUEST_WINDOW=0`. It drives the window through the queue's host ports and checks TCM through a
+  single-outstanding AXI model. The cases are the d9 808 B and d3 112 B requests (byte-exact, sentinel untouched),
+  reverse-order beats, back-to-back requests, an early doorbell (SLVERR, sticky error), DECERR/SLVERR writes and a
+  zero-length doorbell, and the feature word.
+- `r5_request_window_axi_tb`: the AXI burst front end, with random W gaps, DECERR across the window end, a refused
+  doorbell and sink stalls.
+- `r5_request_route_tb` (flake check `request-window-rtl`): the shell route. A 512-bit AXI4 write leg into
+  `r5_request_window_axi`, the window, the packet queue and the provider, with the DMA stream on the same queue.
+  Cases: the AXI 808 B packet (a read on the leg answers DECERR); a DMA 112 B packet with the window idle; a window
+  doorbell held while a DMA packet is open (it waits, then both land in order); two DMA packets with no idle cycle,
+  then a window packet; and DMA and window packets concurrently. A monitor fails if a DMA beat is taken during a
+  window packet. Removing the packet-start gate makes the back-to-back case fail (checked).
+- `hw/tests/r5_request_route_tb.sv` runs under Verilator 5.048 (`verilator --binary --timing --assert`), outside nix.
 
-| Case | 512 | 64 | off |
-|---|---|---|---|
-| d9 808 B, byte-exact in TCM, sentinel after the end untouched, descriptor length | PASS | PASS | – |
-| d3 112 B, words written in reverse order, byte-exact | PASS | PASS | – |
-| Back-to-back 808 B then 112 B, both land in order, token advances | PASS | PASS | – |
-| Early doorbell (last word missing): SLVERR, nothing pushed in 300 cycles, error register reads sticky 1, code SLVERR, count 1, doorbell word 0x00090328; clear-on-write resets sticky and count; rewritten request lands | PASS | PASS | – |
-| DECERR at 0x800 and 0x410, SLVERR at misaligned 0x21, partial strobes and zero-length doorbell: count 5, next request lands | PASS | PASS | – |
-| Feature word 0x8000_0017 with the window, bit 4 clear without it | PASS | PASS | PASS |
-| Direct H2C request stream lands byte-exact (window off) | – | – | PASS |
-
-Existing testbenches `r5_provider_mover_tb` and `r5_packet_queue_provider_tb` run unchanged in flake check
-`provider-rtl` and pass. Flake check `driver-module` (kernel module build, Versal variant) passes with
-`MMAP_CTRL_WC`.
+Also: `driver-module` and `driver-module-request-route` (Versal kernel module, with and without the route mapping),
+`provider-rtl`, and `shared-configuration` (`tests/shared_configuration/check.py`: the route renders only when on,
+and `EN_V80_R5_PROVIDER_REQUEST_ROUTE` without the provider is rejected).
 
 Not measured: cycles on the real shell, the BAR path, and the write-combining behaviour of the host.
 
@@ -201,30 +228,34 @@ the H2C stage split, the posted-write cost of the host to this card, and the wri
 
 ## Image requirements (not built here)
 
-The RTL above is generic and not wired. An image using the wide route needs:
+Routed in this tree (option `EN_V80_R5_PROVIDER_REQUEST_ROUTE`, default 0). Not built, not run in Vivado.
 
-1. **BD** (`hw/bd/versal/cr_ctrl.tcl`, `design_ctrl`): a 512-bit AXI4 leg from the `axi_main` crossbar to each vFPGA,
-   next to the existing `axim_ctrl_i` (256-bit, `cnfg_slave_avx`). Vivado validation is needed.
-2. **Shell** (`hw/templates/common/dynamic_top_tmplt.txt`, `shell_ctrl_tmplt.txt`): carry the leg into
-   `dynamic_top`, instantiate `r5_request_window_axi` (ID_BITS 6) in front of the stack, and connect
-   `request_window_*` (window address range, 0x000–0x400 as above). Set `REQUEST_WINDOW=1` only then.
-3. **Address map and driver**: a new 512-bit window region in the vFPGA control layout and a matching `MMAP_*`
-   mapping. `MMAP_CTRL_WC` maps the 64-bit user CSR region, not this route, so it cannot be reused.
-4. **QShell** (`flake.nix`, the coprocessor shell): `EN_V80_R5_PROVIDER_MOVER=1` and the window route as above.
-5. **micro-blossom** (`microblossom_qshell_coyote_bridge.cpp`, `exchange`): send the request with
-   `sendRequestWindow` on the mapped window instead of `LOCAL_READ`, and keep the response path unchanged.
+- BD: `cr_ctrl.tcl` creates `axi_r5_window` (512-bit AXI4, ID 6) and an MI on `axi_interconnect_0` (or its leaf),
+  with `create_bd_addr_seg` at `0x0200_0000` (4 KB). It is added to the `aclk` associated buses.
+- Shell: the leg runs through `shell_ctrl` and `shell_top` into `dynamic_top`. `dynamic_top` instantiates
+  `r5_request_window_axi` (ID 6, the low 12 address bits, DECERR reads) and passes `REQUEST_WINDOW(1)`,
+  `REQUEST_WINDOW_HOST_BITS(512)` and the `request_window_*` ports to the provider stack.
+- Driver: `MMAP_REQUEST_WINDOW` maps `BAR_SHELL_CONFIG + REQUEST_WINDOW_OFFS` (0x0200_0000), 4 KB, write-combining.
 
-Flake attribute for the offline check: `checks.x86_64-linux.request-window-rtl` (window on and off, AXI front end).
-The image itself would be a QShell coprocessor shell/app build; no flake attribute is defined for the wide-route
-image yet, and building one needs Vivado.
+## Remaining (not in this tree)
 
-Unknowns: the H2C stage split (read round trip vs shell pipeline); posted-write latency from the host; UC vs WC
-store cost for this host CPU; whether the rose module's `endpoint MaxReadReq 128 B` (mover runs, dmesg) or the
-driver's 512 (`driver/src/platform/pci_qdma.c:828`) is in effect for the d9 runs.
+1. QShell (`flake.nix`, the coprocessor shell): `EN_V80_R5_PROVIDER_MOVER=1` plus `EN_V80_R5_PROVIDER_REQUEST_ROUTE=1`.
+2. micro-blossom bridge (`microblossom_qshell_coyote_bridge.cpp`, `exchange`, around line 606 at aff555a): send the
+   request with `sendRequestWindow` on the window mapped with `mapRequestWindow(fd)`, instead of the `LOCAL_READ`
+   that fetches the 808 B body. Keep the response path unchanged.
+3. Vivado: a build of the route image, the timing of the new leg (see below), and BD validation.
+4. Base-queue race for back-to-back DMA packets with no idle cycle (`REQUEST_WINDOW=0`). Found while testing this
+   route; fixing it changes the off path, so it is separate.
+
+Vivado timing risk (estimate, not measured): the new leg runs in the `aclk` domain (`ACLK_F`, 250 MHz by default); the
+existing `axi_main` crossing (333 MHz `xclk`) is unchanged. The paths that grow are (a) the doorbell decode from
+`wdata[12:0]` and `written` to `awready`/`wready` (about 6 to 8 LUT levels), and (b) the `start_req` path into
+`s_axis_request_tready` and `rq_tvalid`, which reaches the DMA stream's ready, across the module boundary. At 250 MHz
+these are the ones to watch. The window's `beats` read mux (16:1, 512 bits) feeds the queue's write data
+register. Mitigation if needed: register `start_req` (one cycle of doorbell latency) and precompute the doorbell mask.
 
 ## Next actions
 
-1. Measure the H2C stage split before building the image: an ILA on the shell request path, or a timed posted-write
-   loop against the window beat path with the AXI front end on the shell's 512-bit leg (only with authorization).
-2. If the split shows a read round trip of at least 1 µs, build the BD, shell, driver and QShell changes above.
-3. Bridge side: call `sendRequestWindow` on the mapped window. Nothing is changed in micro-blossom or QShell here.
+1. Coordinator review of this branch, then the QShell and bridge changes under Remaining.
+2. Vivado: build the route image and check the new leg's timing (250 MHz `aclk`, see Remaining).
+3. Measure the H2C stage split on the card (see the projection) before enabling the route for d9.
