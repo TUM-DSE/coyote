@@ -21,7 +21,8 @@ module r5_packet_queue_provider #(
     parameter logic [31:0] MOVER_WINDOW1_BYTES = 32'h0004_0000,
     // Host posted request window (r5_request_window) feeds the request stream. Only the
     // feature bit changes: the window is instantiated by the parent.
-    parameter integer REQUEST_WINDOW = 0
+    parameter integer REQUEST_WINDOW = 0,
+    parameter integer REQUEST_WINDOW_HOST_BITS = 512
 ) (
     input  logic aclk,
     input  logic aresetn,
@@ -125,8 +126,85 @@ module r5_packet_queue_provider #(
     input  logic [1:0]                 m_axi_mover_rresp,
     input  logic                       m_axi_mover_rlast,
     input  logic                       m_axi_mover_rvalid,
-    output logic                       m_axi_mover_rready
+    output logic                       m_axi_mover_rready,
+
+    // Host request window (r5_request_window), used only when REQUEST_WINDOW is set.
+    // The window replaces the request stream above for this provider.
+    input  logic [31:0]                           request_window_awaddr = '0,
+    input  logic                                  request_window_awvalid = 1'b0,
+    output logic                                  request_window_awready,
+    input  logic [REQUEST_WINDOW_HOST_BITS-1:0]   request_window_wdata = '0,
+    input  logic [REQUEST_WINDOW_HOST_BITS/8-1:0] request_window_wstrb = '0,
+    input  logic                                  request_window_wvalid = 1'b0,
+    output logic                                  request_window_wready,
+    output logic [1:0]                            request_window_bresp,
+    output logic                                  request_window_bvalid,
+    input  logic                                  request_window_bready = 1'b1
 );
+    // Request stream into the packet queue: the host DMA stream, or the request window.
+    logic [511:0] rq_tdata;
+    logic [63:0]  rq_tkeep;
+    logic [STREAM_ID_BITS-1:0] rq_tid;
+    logic         rq_tlast;
+    logic         rq_tvalid;
+    logic         rq_tready;
+    logic [511:0] win_tdata;
+    logic [63:0]  win_tkeep;
+    logic [STREAM_ID_BITS-1:0] win_tid;
+    logic         win_tlast;
+    logic         win_tvalid;
+    logic         win_tready;
+    logic         rw_clear;
+    logic         rw_sticky;
+    logic [1:0]   rw_last_resp;
+    logic [15:0]  rw_count;
+    logic [31:0]  rw_last_doorbell;
+
+    assign rq_tdata = REQUEST_WINDOW != 0 ? win_tdata : s_axis_request_tdata;
+    assign rq_tkeep = REQUEST_WINDOW != 0 ? win_tkeep : s_axis_request_tkeep;
+    assign rq_tid = REQUEST_WINDOW != 0 ? win_tid : s_axis_request_tid;
+    assign rq_tlast = REQUEST_WINDOW != 0 ? win_tlast : s_axis_request_tlast;
+    assign rq_tvalid = REQUEST_WINDOW != 0 ? win_tvalid : s_axis_request_tvalid;
+    assign s_axis_request_tready = REQUEST_WINDOW != 0 ? 1'b0 : rq_tready;
+    assign win_tready = REQUEST_WINDOW != 0 ? rq_tready : 1'b0;
+
+    generate
+        if (REQUEST_WINDOW != 0) begin : gen_request_window
+            r5_request_window #(
+                .MAX_BEATS(16),
+                .HOST_DATA_BITS(REQUEST_WINDOW_HOST_BITS),
+                .STREAM_ID_BITS(STREAM_ID_BITS)
+            ) inst_request_window (
+                .aclk(aclk), .aresetn(aresetn),
+                .s_axi_awaddr(request_window_awaddr), .s_axi_awvalid(request_window_awvalid),
+                .s_axi_awready(request_window_awready), .s_axi_wdata(request_window_wdata),
+                .s_axi_wstrb(request_window_wstrb), .s_axi_wvalid(request_window_wvalid),
+                .s_axi_wready(request_window_wready), .s_axi_bresp(request_window_bresp),
+                .s_axi_bvalid(request_window_bvalid), .s_axi_bready(request_window_bready),
+                .m_axis_request_tdata(win_tdata), .m_axis_request_tkeep(win_tkeep),
+                .m_axis_request_tid(win_tid), .m_axis_request_tlast(win_tlast),
+                .m_axis_request_tvalid(win_tvalid), .m_axis_request_tready(win_tready),
+                .error_clear(rw_clear), .error_sticky(rw_sticky),
+                .error_last_resp(rw_last_resp), .error_count(rw_count),
+                .error_last_doorbell(rw_last_doorbell)
+            );
+        end else begin : gen_no_request_window
+            assign request_window_awready = 1'b0;
+            assign request_window_wready = 1'b0;
+            assign request_window_bresp = 2'b00;
+            assign request_window_bvalid = 1'b0;
+            assign win_tdata = '0;
+            assign win_tkeep = '0;
+            assign win_tid = '0;
+            assign win_tlast = 1'b0;
+            assign win_tvalid = 1'b0;
+            assign rw_sticky = 1'b0;
+            assign rw_last_resp = 2'b00;
+            assign rw_count = '0;
+            assign rw_last_doorbell = '0;
+        end
+    endgenerate
+
 
     localparam integer KEEP_BITS = STREAM_DATA_BITS / 8;
     localparam integer DATA_WORDS = STREAM_DATA_BITS / 32;
@@ -253,6 +331,10 @@ module r5_packet_queue_provider #(
     localparam logic [15:0] REG_MOVER_TX_COMPLETION = 16'h01d4;
     localparam logic [15:0] REG_MOVER_TX_PULL = 16'h01d8;
     localparam logic [15:0] REG_MOVER_STATUS = 16'h01dc;
+    // Request window error state: a write to REG_REQUEST_WINDOW_ERROR clears it.
+    localparam logic [15:0] REG_REQUEST_WINDOW_ERROR = 16'h01e0;
+    localparam logic [15:0] REG_REQUEST_WINDOW_COUNT = 16'h01e4;
+    localparam logic [15:0] REG_REQUEST_WINDOW_DOORBELL = 16'h01e8;
     // Descriptor: token, info, generation, zero, then one attribute byte per beat.
     localparam logic [31:0] MOVER_DESCRIPTOR_BYTES = 32'd80;
     localparam logic [31:0] MOVER_COMPLETION_BYTES = 32'd16;
@@ -710,6 +792,7 @@ module r5_packet_queue_provider #(
         mmio_submit_success = 1'b0;
         mmio_ack_success = 1'b0;
         mover_rx_arm_success = 1'b0;
+        rw_clear = 1'b0;
         mover_tx_pull_success = 1'b0;
 
         // Held address/data belong to independent AXI channels. Decode side
@@ -907,6 +990,15 @@ module r5_packet_queue_provider #(
                 end
                 REG_MOVER_RX_ADDRESS, REG_MOVER_RX_CAPACITY, REG_MOVER_RX_DESCRIPTOR,
                 REG_MOVER_TX_ADDRESS, REG_MOVER_TX_COMPLETION: ;
+                REG_REQUEST_WINDOW_ERROR: begin
+                    if (REQUEST_WINDOW != 0) begin
+                        rw_clear = 1'b1;
+                    end else begin
+                        write_known = 1'b0;
+                        write_bus_response = AXI_DECERR;
+                        write_result = RESULT_BAD_ACCESS;
+                    end
+                end
                 REG_MOVER_RX_ARM: begin
                     write_opcode = CMD_MOVER_RX_ARM;
                     if (!generation_ready()) begin
@@ -958,10 +1050,10 @@ module r5_packet_queue_provider #(
             PACKET_MEMORY_ADDR_BITS'(tx_memory_index(rx_tail, rx_input_beat));
         rx_memory_write_bytes_next = {PACKET_MEMORY_BYTES{1'b1}};
         rx_memory_write_data_next = '0;
-        rx_memory_write_data_next[STREAM_DATA_BITS-1:0] = s_axis_request_tdata;
-        rx_memory_write_data_next[TX_ENTRY_KEEP_LSB +: KEEP_BITS] = s_axis_request_tkeep;
-        rx_memory_write_data_next[TX_ENTRY_ID_LSB +: STREAM_ID_BITS] = s_axis_request_tid;
-        rx_memory_write_data_next[TX_ENTRY_LAST_BIT] = s_axis_request_tlast;
+        rx_memory_write_data_next[STREAM_DATA_BITS-1:0] = rq_tdata;
+        rx_memory_write_data_next[TX_ENTRY_KEEP_LSB +: KEEP_BITS] = rq_tkeep;
+        rx_memory_write_data_next[TX_ENTRY_ID_LSB +: STREAM_ID_BITS] = rq_tid;
+        rx_memory_write_data_next[TX_ENTRY_LAST_BIT] = rq_tlast;
 
         // A register read of packet memory waits while the mover pushes.
         rx_memory_read_enable = (read_pending && !s_axi_rvalid &&
@@ -1047,7 +1139,7 @@ module r5_packet_queue_provider #(
     end
 
     always_comb begin
-        s_axis_request_tready = provider_selected && identity_valid && fault_code == 0 &&
+        rq_tready = provider_selected && identity_valid && fault_code == 0 &&
                                 !provider_abort &&
                                 (rx_packet_open ||
                                  (!provider_quiesce &&
@@ -1079,13 +1171,13 @@ module r5_packet_queue_provider #(
     end
 
     always_comb begin
-        rx_handshake = s_axis_request_tvalid && s_axis_request_tready;
-        rx_keep_valid = s_axis_request_tlast ? final_keep_valid(s_axis_request_tkeep) :
-                                              (s_axis_request_tkeep == {KEEP_BITS{1'b1}});
+        rx_handshake = rq_tvalid && rq_tready;
+        rx_keep_valid = rq_tlast ? final_keep_valid(rq_tkeep) :
+                                              (rq_tkeep == {KEEP_BITS{1'b1}});
         rx_generation_valid = s_axis_request_generation != '0 &&
                               s_axis_request_generation == active_generation;
         rx_malformed_event = rx_handshake && (!rx_keep_valid || !rx_generation_valid ||
-                             (!s_axis_request_tlast && rx_input_beat == MAX_PACKET_BEATS - 1));
+                             (!rq_tlast && rx_input_beat == MAX_PACKET_BEATS - 1));
         rx_push_event = rx_completion_valid;
         tx_pop_event = m_axis_response_tvalid && m_axis_response_tready && m_axis_response_tlast;
         mmio_timeout_event = mmio_busy && mmio_timeout_count == MMIO_TIMEOUT_CYCLES - 1;
@@ -1177,7 +1269,7 @@ module r5_packet_queue_provider #(
                     REG_TX_BEATS: value = tx_stage_beats;
                     REG_TX_REJECTED: value = tx_rejected;
                     REG_PROVIDER_FEATURES: value = 32'h8000_0003 | (MOVER_ENABLE != 0 ? 32'h4 : 32'h0) |
-                                             (REQUEST_WINDOW != 0 ? 32'h8 : 32'h0);
+                                             (REQUEST_WINDOW != 0 ? 32'h10 : 32'h0);
                     REG_TX_DEFAULTS: begin
                         value = 32'd0;
                         value[8] = tx_stage_defaults;
@@ -1210,6 +1302,12 @@ module r5_packet_queue_provider #(
                     REG_MOVER_RX_DESCRIPTOR: begin value = mover_rx_descriptor; known = MOVER_ENABLE != 0; end
                     REG_MOVER_TX_ADDRESS: begin value = mover_tx_address; known = MOVER_ENABLE != 0; end
                     REG_MOVER_TX_COMPLETION: begin value = mover_tx_completion; known = MOVER_ENABLE != 0; end
+                    REG_REQUEST_WINDOW_ERROR: begin
+                        value = {23'd0, rw_sticky, 6'd0, rw_last_resp};
+                        known = REQUEST_WINDOW != 0;
+                    end
+                    REG_REQUEST_WINDOW_COUNT: begin value = {16'd0, rw_count}; known = REQUEST_WINDOW != 0; end
+                    REG_REQUEST_WINDOW_DOORBELL: begin value = rw_last_doorbell; known = REQUEST_WINDOW != 0; end
                     REG_MOVER_STATUS: begin
                         value = {mover_tx_result, mover_rx_result, 4'd0,
                                  4'($clog2(MOVER_DATA_BITS/8)), 4'd0, mover_tx_busy,
@@ -1657,7 +1755,7 @@ module r5_packet_queue_provider #(
                     rx_packet_open <= 1'b1;
                     rx_input_beat <= '0;
                 end
-                if (s_axis_request_tlast) begin
+                if (rq_tlast) begin
                     rx_packet_open <= 1'b0;
                     rx_input_beat <= '0;
                     rx_completion_capture_valid <= 1'b1;
@@ -1666,7 +1764,7 @@ module r5_packet_queue_provider #(
                     rx_completion_capture_beats <= rx_input_beat + 1'b1;
                     rx_completion_capture_prior_beats <= rx_input_beat;
                     rx_completion_capture_final_bytes <=
-                        final_keep_byte_count(s_axis_request_tkeep);
+                        final_keep_byte_count(rq_tkeep);
                     if (&next_rx_token) begin
                         fault_code <= 32'h0002_0001;
                         fault_detail <= next_rx_token;
@@ -1689,7 +1787,7 @@ module r5_packet_queue_provider #(
                 rx_input_beat <= '0;
                 rx_malformed <= saturating_increment(rx_malformed);
                 fault_code <= 32'h0002_0002;
-                fault_detail <= {24'd0, s_axis_request_tlast, s_axis_request_tid};
+                fault_detail <= {24'd0, rq_tlast, rq_tid};
             end
 
             if (tx_commit_apply) begin

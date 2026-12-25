@@ -8,15 +8,19 @@ pkgs.runCommand "coyote-r5-request-window-rtl-sim" {
   ];
 } ''
   set -euo pipefail
-  for window in 1 0; do
+  for config in "1 512" "1 64" "0 512"; do
+    set -- $config
+    window=$1
+    host=$2
     verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
-      --top-module r5_request_window_tb -GREQUEST_WINDOW=$window -Mdir window-$window-obj -o sim \
+      --top-module r5_request_window_tb -GREQUEST_WINDOW=$window -GHOST_BITS=$host \
+      -Mdir window-$window-$host-obj -o sim \
       ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window.sv \
       ${coyoteRoot}/hw/hdl/coprocessor/r5_packet_queue_provider.sv \
       ${coyoteRoot}/hw/hdl/coprocessor/r5_provider_mover.sv \
-      ${coyoteRoot}/hw/tests/r5_request_window_tb.sv > window-$window-verilator.log 2>&1
-    ./window-$window-obj/sim | tee window-$window-sim.log
-    grep -Fx 'r5_request_window_tb: PASS' window-$window-sim.log
+      ${coyoteRoot}/hw/tests/r5_request_window_tb.sv > window-$window-$host-verilator.log 2>&1
+    ./window-$window-$host-obj/sim | tee window-$window-$host-sim.log
+    grep -Fx 'r5_request_window_tb: PASS' window-$window-$host-sim.log
   done
   touch "$out"
 ''

@@ -32,7 +32,9 @@
 // REQUEST_WINDOW=0 builds the feature-off provider: the request stream is driven
 // directly, as the host DMA path does, and the feature bit is clear.
 module r5_request_window_tb #(
-    parameter integer REQUEST_WINDOW = 1
+    parameter integer REQUEST_WINDOW = 1,
+    // Width of one host window write: 512 (one beat per write) or 64 (split beats).
+    parameter integer HOST_BITS = 512
 );
     localparam logic [31:0] TCM = 32'hffe0_0000;
     localparam logic [31:0] RX_BUFFER = 32'hffe2_1000;
@@ -73,20 +75,15 @@ module r5_request_window_tb #(
     logic [1:0] hw_bresp;
     logic hw_bvalid, hw_bready;
 
-    // Request stream into the packet queue: from the window or from the TB.
-    logic [511:0] win_tdata;
-    logic [63:0] win_tkeep;
-    logic [5:0] win_tid;
-    logic win_tlast, win_tvalid, win_tready;
-    logic [511:0] direct_tdata;
-    logic [63:0] direct_tkeep;
-    logic [5:0] direct_tid;
-    logic direct_tlast, direct_tvalid;
+    // Request stream from the TB (the H2C path). With the window enabled the queue
+    // ignores it; the host writes the window instead.
     logic [511:0] request_tdata;
     logic [63:0] request_tkeep;
     logic [5:0] request_tid;
     logic request_tlast, request_tvalid, request_tready;
     logic [31:0] request_generation;
+
+    logic skip_last_word = 1'b0;
 
     logic [511:0] response_tdata;
     logic [63:0] response_tkeep;
@@ -106,44 +103,13 @@ module r5_request_window_tb #(
     logic [1:0] m_bresp, m_rresp;
     logic m_bvalid, m_bready, m_rlast, m_rvalid, m_rready;
 
-    assign request_tdata = REQUEST_WINDOW != 0 ? win_tdata : direct_tdata;
-    assign request_tkeep = REQUEST_WINDOW != 0 ? win_tkeep : direct_tkeep;
-    assign request_tid = REQUEST_WINDOW != 0 ? win_tid : direct_tid;
-    assign request_tlast = REQUEST_WINDOW != 0 ? win_tlast : direct_tlast;
-    assign request_tvalid = REQUEST_WINDOW != 0 ? win_tvalid : direct_tvalid;
-    assign win_tready = REQUEST_WINDOW != 0 ? request_tready : 1'b0;
-
-    generate
-        if (REQUEST_WINDOW != 0) begin : gen_window
-            r5_request_window #(.MAX_BEATS(16), .STREAM_ID_BITS(6)) window (
-                .aclk(clk), .aresetn(resetn),
-                .s_axi_awaddr(hw_awaddr), .s_axi_awvalid(hw_awvalid), .s_axi_awready(hw_awready),
-                .s_axi_wdata(hw_wdata), .s_axi_wstrb(hw_wstrb), .s_axi_wvalid(hw_wvalid),
-                .s_axi_wready(hw_wready), .s_axi_bresp(hw_bresp), .s_axi_bvalid(hw_bvalid),
-                .s_axi_bready(hw_bready),
-                .m_axis_request_tdata(win_tdata), .m_axis_request_tkeep(win_tkeep),
-                .m_axis_request_tid(win_tid), .m_axis_request_tlast(win_tlast),
-                .m_axis_request_tvalid(win_tvalid), .m_axis_request_tready(win_tready)
-            );
-        end else begin : gen_no_window
-            assign hw_awready = 1'b0;
-            assign hw_wready = 1'b0;
-            assign hw_bresp = 2'b00;
-            assign hw_bvalid = 1'b0;
-            assign win_tdata = '0;
-            assign win_tkeep = '0;
-            assign win_tid = '0;
-            assign win_tlast = 1'b0;
-            assign win_tvalid = 1'b0;
-        end
-    endgenerate
-
     r5_packet_queue_provider #(
         .QUEUE_DEPTH(4),
         .MMIO_TIMEOUT_CYCLES(32),
         .MOVER_ENABLE(1),
         .MOVER_DATA_BITS(128),
-        .REQUEST_WINDOW(REQUEST_WINDOW)
+        .REQUEST_WINDOW(REQUEST_WINDOW),
+        .REQUEST_WINDOW_HOST_BITS(HOST_BITS)
     ) dut (
         .aclk(clk), .aresetn(resetn),
         .provider_selected(selected), .provider_quiesce(1'b0),
@@ -190,7 +156,12 @@ module r5_request_window_tb #(
         .m_axi_mover_arvalid(m_arvalid), .m_axi_mover_arready(m_arready),
         .m_axi_mover_rdata(m_rdata), .m_axi_mover_rresp(m_rresp),
         .m_axi_mover_rlast(m_rlast), .m_axi_mover_rvalid(m_rvalid),
-        .m_axi_mover_rready(m_rready)
+        .m_axi_mover_rready(m_rready),
+        .request_window_awaddr(hw_awaddr), .request_window_awvalid(hw_awvalid),
+        .request_window_awready(hw_awready), .request_window_wdata(hw_wdata[HOST_BITS-1:0]),
+        .request_window_wstrb(hw_wstrb[HOST_BITS/8-1:0]), .request_window_wvalid(hw_wvalid),
+        .request_window_wready(hw_wready), .request_window_bresp(hw_bresp),
+        .request_window_bvalid(hw_bvalid), .request_window_bready(hw_bready)
     );
 
     // ---------------------------------------------------------------- TCM model
@@ -389,17 +360,26 @@ module r5_request_window_tb #(
                                        input integer beats_to_write, input logic [1:0] expected);
         integer beat;
         integer lane;
+        integer word;
         integer position;
+        integer words_per_beat;
         logic [511:0] data;
+        logic [63:0] strobe;
         begin
+            words_per_beat = 512 / HOST_BITS;
+            strobe = (64'd1 << (HOST_BITS / 8)) - 64'd1;
             for (beat = 0; beat < beats_to_write; beat = beat + 1) begin
                 position = reverse ? beats_to_write - 1 - beat : beat;
                 for (lane = 0; lane < 64; lane = lane + 1)
                     data[lane*8 +: 8] = (position*64 + lane) < bytes ?
                                         pkt_byte(seed, position*64 + lane) : 8'd0;
-                host_write(32'(position * 64), data, '1, 2'b00);
+                // Split beats: each word is one host write, in ascending order.
+                for (word = 0; word < words_per_beat; word = word + 1)
+                    if (!(skip_last_word && beat == beats_to_write - 1 && word == words_per_beat - 1))
+                        host_write(32'(position * 64 + word * (HOST_BITS / 8)),
+                                   data >> (word * HOST_BITS), strobe, 2'b00);
             end
-            host_write(DOORBELL, doorbell_word(bytes, id), 64'hf, expected);
+            host_write(DOORBELL, doorbell_word(bytes, id), strobe, expected);
         end
     endtask
 
@@ -412,11 +392,11 @@ module r5_request_window_tb #(
             for (beat = 0; beat * 64 < bytes; beat = beat + 1) begin
                 @(negedge clk);
                 for (lane = 0; lane < 64; lane = lane + 1)
-                    direct_tdata[lane*8 +: 8] = beat*64 + lane < bytes ? pkt_byte(seed, beat*64 + lane) : 8'd0;
-                direct_tkeep = bytes - beat * 64 >= 64 ? ~64'd0 : (64'd1 << (bytes - beat * 64)) - 64'd1;
-                direct_tid = id;
-                direct_tlast = (beat + 1) * 64 >= bytes;
-                direct_tvalid = 1'b1;
+                    request_tdata[lane*8 +: 8] = beat*64 + lane < bytes ? pkt_byte(seed, beat*64 + lane) : 8'd0;
+                request_tkeep = bytes - beat * 64 >= 64 ? ~64'd0 : (64'd1 << (bytes - beat * 64)) - 64'd1;
+                request_tid = id;
+                request_tlast = (beat + 1) * 64 >= bytes;
+                request_tvalid = 1'b1;
                 timeout = 0;
                 do begin
                     @(posedge clk);
@@ -425,7 +405,7 @@ module r5_request_window_tb #(
                 assert(timeout < 1000) else $fatal(1, "request stream stalled");
             end
             @(negedge clk);
-            direct_tvalid = 1'b0;
+            request_tvalid = 1'b0;
         end
     endtask
 
@@ -520,10 +500,10 @@ module r5_request_window_tb #(
             clear_token();
             fill_sentinel(D9_BYTES);
             arm_push();
-            for (index = 0; index < 12; index = index + 1) begin
-                host_write(32'(index * 64), {64{8'd7}}, '1, 2'b00);
-            end
-            host_write(DOORBELL, doorbell_word(D9_BYTES, 6'd9), 64'hf, 2'b10);
+            skip_last_word = 1'b1;
+            send_window_request(5, D9_BYTES, 6'd9, 1'b0, 13, 2'b10);
+            skip_last_word = 1'b0;
+            check_error_register(1'b1, 2'b10, 1, 32'h0009_0328);
             wait_cycles(300);
             assert({tcm[RX_DESCRIPTOR-TCM+3], tcm[RX_DESCRIPTOR-TCM+2],
                     tcm[RX_DESCRIPTOR-TCM+1], tcm[RX_DESCRIPTOR-TCM]} == 32'd0)
@@ -531,15 +511,20 @@ module r5_request_window_tb #(
             send_window_request(5, D9_BYTES, 6'd9, 1'b0, 13, 2'b00);
             wait_token(token);
             check_landed(5, D9_BYTES);
+            check_error_register(1'b1, 2'b10, 1, 32'h0009_0328);
+            // Clear-on-write: a write to the error register clears the sticky flag and count.
+            axil_write(16'h01e0, 32'd0, 2'b00);
+            check_error_register(1'b0, 2'b10, 0, 32'h0);
             $display("early doorbell refused with SLVERR; the rewritten request landed");
 
             // Out-of-range and malformed writes: DECERR beyond the window, SLVERR for a
             // misaligned or partial beat and for a zero-length doorbell. Nothing changes.
-            host_write(32'h0000_0800, {64{8'hee}}, '1, 2'b11);
-            host_write(32'h0000_0410, {64{8'hee}}, '1, 2'b11);
-            host_write(32'h0000_0020, {64{8'hee}}, '1, 2'b10);
-            host_write(32'h0000_0000, {64{8'hee}}, 64'h0000_ffff_ffff_ffff, 2'b10);
+            host_write(32'h0000_0800, {64{8'hee}}, 64'hf, 2'b11);
+            host_write(32'h0000_0410, {64{8'hee}}, 64'hf, 2'b11);
+            host_write(32'h0000_0021, {64{8'hee}}, 64'hf, 2'b10);
+            host_write(32'h0000_0000, {64{8'hee}}, 64'h7, 2'b10);
             host_write(DOORBELL, 512'd0, 64'hf, 2'b10);
+            check_error_register(1'b1, 2'b10, 5, 32'h0);
             clear_token();
             fill_sentinel(D3_BYTES);
             arm_push();
@@ -550,12 +535,28 @@ module r5_request_window_tb #(
         end
     endtask
 
+    task automatic check_error_register(input logic sticky, input logic [1:0] code,
+                                        input integer count, input logic [31:0] doorbell);
+        logic [31:0] value;
+        begin
+            axil_read(16'h01e0, value);
+            assert(value[8] == sticky && value[1:0] == code)
+                else $fatal(1, "error register %h, expected sticky %0d code %0d", value, sticky, code);
+            axil_read(16'h01e4, value);
+            assert(value == count) else $fatal(1, "error count %0d, expected %0d", value, count);
+            if (doorbell != 0) begin
+                axil_read(16'h01e8, value);
+                assert(value == doorbell) else $fatal(1, "last doorbell %h", value);
+            end
+        end
+    endtask
+
     task automatic check_feature_off;
         logic [31:0] feature;
         logic [31:0] token;
         begin
             axil_read(16'h0158, feature);
-            assert(feature[3] == 1'b0) else $fatal(1, "feature bit set without the window");
+            assert(feature[4] == 1'b0) else $fatal(1, "feature bit set without the window");
             clear_token();
             fill_sentinel(D9_BYTES);
             arm_push();
@@ -583,18 +584,18 @@ module r5_request_window_tb #(
         hw_awaddr = '0;
         hw_wdata = '0;
         hw_wstrb = '0;
-        direct_tvalid = 1'b0;
-        direct_tdata = '0;
-        direct_tkeep = '0;
-        direct_tid = '0;
-        direct_tlast = 1'b0;
+        request_tvalid = 1'b0;
+        request_tdata = '0;
+        request_tkeep = '0;
+        request_tid = '0;
+        request_tlast = 1'b0;
         for (index = 0; index < 262144; index = index + 1) tcm[index] = 8'h00;
         wait_cycles(5);
         resetn = 1'b1;
         wait_cycles(3);
 
         axil_read(16'h0158, value);
-        assert(value == (REQUEST_WINDOW != 0 ? 32'h8000_000f : 32'h8000_0007))
+        assert(value == (REQUEST_WINDOW != 0 ? 32'h8000_0017 : 32'h8000_0007))
             else $fatal(1, "feature word %h", value);
         axil_write(16'h0040, 32'd1, 2'b00);
         axil_write(16'h0044, 32'd1, 2'b00);

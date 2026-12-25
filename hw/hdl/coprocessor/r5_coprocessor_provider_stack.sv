@@ -4,7 +4,10 @@ module r5_coprocessor_provider_stack #(
     parameter integer QUEUE_DEPTH = 4,
     parameter integer MAX_PACKET_BEATS = 64,
     parameter integer MOVER_ENABLE = 0,
-    parameter integer MOVER_DATA_BITS = 128
+    parameter integer MOVER_DATA_BITS = 128,
+    // Host posted request window (r5_request_window) in place of the request stream.
+    parameter integer REQUEST_WINDOW = 0,
+    parameter integer REQUEST_WINDOW_HOST_BITS = 512
 ) (
     input logic aclk,
     input logic aresetn,
@@ -121,7 +124,19 @@ module r5_coprocessor_provider_stack #(
     input logic [1:0] m_axi_mover_rresp,
     input logic m_axi_mover_rlast,
     input logic m_axi_mover_rvalid,
-    output logic m_axi_mover_rready
+    output logic m_axi_mover_rready,
+
+    // Host request window ports (used when REQUEST_WINDOW is set).
+    input  logic [31:0]                           request_window_awaddr = '0,
+    input  logic                                  request_window_awvalid = 1'b0,
+    output logic                                  request_window_awready,
+    input  logic [REQUEST_WINDOW_HOST_BITS-1:0]   request_window_wdata = '0,
+    input  logic [REQUEST_WINDOW_HOST_BITS/8-1:0] request_window_wstrb = '0,
+    input  logic                                  request_window_wvalid = 1'b0,
+    output logic                                  request_window_wready,
+    output logic [1:0]                            request_window_bresp,
+    output logic                                  request_window_bvalid,
+    input  logic                                  request_window_bready = 1'b1
 );
     logic provider_available;
     logic provider_healthy;
@@ -192,9 +207,16 @@ module r5_coprocessor_provider_stack #(
         .QUEUE_DEPTH(QUEUE_DEPTH),
         .MAX_PACKET_BEATS(MAX_PACKET_BEATS),
         .MOVER_ENABLE(MOVER_ENABLE),
-        .MOVER_DATA_BITS(MOVER_DATA_BITS)
+        .MOVER_DATA_BITS(MOVER_DATA_BITS),
+        .REQUEST_WINDOW(REQUEST_WINDOW),
+        .REQUEST_WINDOW_HOST_BITS(REQUEST_WINDOW_HOST_BITS)
     ) inst_backend (
         .aclk(aclk), .aresetn(aresetn),
+        .request_window_awaddr(request_window_awaddr), .request_window_awvalid(request_window_awvalid),
+        .request_window_awready(request_window_awready), .request_window_wdata(request_window_wdata),
+        .request_window_wstrb(request_window_wstrb), .request_window_wvalid(request_window_wvalid),
+        .request_window_wready(request_window_wready), .request_window_bresp(request_window_bresp),
+        .request_window_bvalid(request_window_bvalid), .request_window_bready(request_window_bready),
         .provider_selected(provider_selected), .provider_quiesce(provider_quiesce),
         .provider_abort(provider_abort), .management_recover(management_recover),
         .active_generation(provider_active_generation),
