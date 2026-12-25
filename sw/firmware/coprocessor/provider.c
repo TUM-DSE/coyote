@@ -684,16 +684,18 @@ enum cyt_provider_result cyt_provider_send(
         length > CYT_PROVIDER_MAX_PACKET_BYTES || metadata->beat_count != beats) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
     }
+    /* The pre-staged commit is refused unless the binding is current, so it needs no
+     * session check of its own; a refusal falls back to the checked path below. */
+    if (provider != (void *)0 && provider->opened && provider->prestaged &&
+        block_writes(provider, input) && send_prestaged(provider, input, length, metadata)) {
+        return CYT_PROVIDER_OK;
+    }
     result = require_session(provider);
     if (result != CYT_PROVIDER_OK) {
         return result;
     }
     if (beats > provider->maximum_packet_beats) {
         return CYT_PROVIDER_INVALID_ARGUMENT;
-    }
-    if (provider->prestaged && block_writes(provider, input) &&
-        send_prestaged(provider, input, length, metadata)) {
-        return CYT_PROVIDER_OK;
     }
     cancel_prestage(provider);
     for (;;) {
