@@ -35,7 +35,8 @@
  * The burst response is OKAY, or the first beat response that is not OKAY.
  *
  * Only full-width beats are meaningful: awsize is not checked, and a narrower beat
- * fails the window's strobe check (SLVERR). Write-only: the window has no read path.
+ * fails the window's strobe check (SLVERR). The window has no read path: every read
+ * burst returns its beats with DECERR, so a host read does not hang.
  */
 module r5_request_window_axi #(
     parameter integer ID_BITS = 6
@@ -57,6 +58,17 @@ module r5_request_window_axi #(
     output logic               s_axi_bvalid,
     input  logic               s_axi_bready,
 
+    input  logic [ID_BITS-1:0] s_axi_arid,
+    input  logic [7:0]         s_axi_arlen,
+    input  logic               s_axi_arvalid,
+    output logic               s_axi_arready,
+    output logic [ID_BITS-1:0] s_axi_rid,
+    output logic [511:0]       s_axi_rdata,
+    output logic [1:0]         s_axi_rresp,
+    output logic               s_axi_rlast,
+    output logic               s_axi_rvalid,
+    input  logic               s_axi_rready,
+
     // Window host port (single-beat AXI4-Lite style writes, 512-bit data).
     output logic [31:0]        win_awaddr,
     output logic               win_awvalid,
@@ -71,6 +83,7 @@ module r5_request_window_axi #(
 );
     localparam integer BEAT_BYTES = 64;
     localparam logic [1:0] RESP_OKAY = 2'b00;
+    localparam logic [1:0] RESP_DECERR = 2'b11;
 
     typedef enum logic [1:0] {S_ADDR, S_DATA, S_WAIT_B, S_RESP} state_t;
 
@@ -91,6 +104,34 @@ module r5_request_window_axi #(
     assign s_axi_bvalid = state == S_RESP;
     assign s_axi_bid = id;
     assign s_axi_bresp = resp;
+
+    // Read path: one DECERR beat per requested beat.
+    logic rd_busy;
+    logic [8:0] rd_left;
+    logic [ID_BITS-1:0] rd_id;
+    assign s_axi_arready = !rd_busy;
+    assign s_axi_rvalid = rd_busy;
+    assign s_axi_rid = rd_id;
+    assign s_axi_rdata = '0;
+    assign s_axi_rresp = RESP_DECERR;
+    assign s_axi_rlast = rd_left == 9'd1;
+
+    always_ff @(posedge aclk) begin
+        if (!aresetn) begin
+            rd_busy <= 1'b0;
+            rd_left <= '0;
+            rd_id <= '0;
+        end else if (!rd_busy) begin
+            if (s_axi_arvalid) begin
+                rd_busy <= 1'b1;
+                rd_id <= s_axi_arid;
+                rd_left <= 9'(s_axi_arlen) + 9'd1;
+            end
+        end else if (s_axi_rready) begin
+            rd_left <= rd_left - 9'd1;
+            if (rd_left == 9'd1) rd_busy <= 1'b0;
+        end
+    end
 
     always_ff @(posedge aclk) begin
         if (!aresetn) begin

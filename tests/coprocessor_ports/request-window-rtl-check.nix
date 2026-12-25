@@ -30,5 +30,17 @@ pkgs.runCommand "coyote-r5-request-window-rtl-sim" {
     ${coyoteRoot}/hw/tests/r5_request_window_axi_tb.sv > axi-verilator.log 2>&1
   ./axi-obj/sim | tee axi-sim.log
   grep -Fx 'r5_request_window_axi_tb: PASS' axi-sim.log
+  # AXI leg into the window, the packet queue and the provider, with DMA requests
+  # on the request stream at the same time.
+  verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
+    --top-module r5_request_route_tb -Mdir route-obj -o sim \
+    ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window_axi.sv \
+    ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window.sv \
+    ${coyoteRoot}/hw/hdl/coprocessor/r5_packet_queue_provider.sv \
+    ${coyoteRoot}/hw/hdl/coprocessor/r5_provider_mover.sv \
+    ${coyoteRoot}/hw/tests/r5_request_route_tb.sv > route-verilator.log 2>&1
+  ./route-obj/sim | tee route-sim.log
+  grep -Fx 'r5_request_route_tb: PASS' route-sim.log
+
   touch "$out"
 ''

@@ -5,7 +5,7 @@ module r5_coprocessor_provider_stack #(
     parameter integer MAX_PACKET_BEATS = 64,
     parameter integer MOVER_ENABLE = 0,
     parameter integer MOVER_DATA_BITS = 128,
-    // Host posted request window (r5_request_window) in place of the request stream.
+    // Host posted request window (r5_request_window), shares the request stream with DMA.
     parameter integer REQUEST_WINDOW = 0,
     parameter integer REQUEST_WINDOW_HOST_BITS = 512
 ) (

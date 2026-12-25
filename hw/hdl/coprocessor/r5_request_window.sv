@@ -48,6 +48,10 @@
  * until the packet queue has taken every beat, so the buffer is never overwritten
  * early. Errors are sticky until a clear: the count of refused writes and
  * doorbells, the last error response, and the last refused doorbell word.
+ *
+ * A doorbell that starts a packet is presented on start_req and accepted only while
+ * start_ok is high. The packet queue lowers start_ok while a DMA packet is open, so
+ * the window never interleaves with it: the doorbell waits until that packet ends.
  */
 module r5_request_window #(
     parameter integer MAX_BEATS = 16,
@@ -74,6 +78,10 @@ module r5_request_window #(
     output logic                        m_axis_request_tlast,
     output logic                        m_axis_request_tvalid,
     input  logic                        m_axis_request_tready,
+
+    // Doorbell that starts a packet is presented (start_req) and accepted only with start_ok.
+    output logic                        start_req,
+    input  logic                        start_ok = 1'b1,
 
     // Sticky error state, read by the host through the provider registers.
     input  logic        error_clear,
@@ -137,7 +145,10 @@ module r5_request_window #(
         end
     end
 
-    assign accept = s_axi_awvalid && s_axi_wvalid && !s_axi_bvalid && !busy;
+    assign start_req = s_axi_awvalid && s_axi_wvalid && !s_axi_bvalid && !busy &&
+                       s_axi_awaddr == DOORBELL && doorbell_ok;
+    assign accept = s_axi_awvalid && s_axi_wvalid && !s_axi_bvalid && !busy &&
+                    (!start_req || start_ok);
     assign s_axi_awready = accept;
     assign s_axi_wready = accept;
 

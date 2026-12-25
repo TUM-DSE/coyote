@@ -57,6 +57,12 @@ module r5_request_window_axi_tb;
     logic [1:0]  s_axi_bresp;
     logic        s_axi_bvalid;
     logic        s_axi_bready;
+    logic [5:0]  s_axi_rid;
+    logic [511:0] s_axi_rdata;
+    logic [1:0]  s_axi_rresp;
+    logic        s_axi_rlast;
+    logic        s_axi_rvalid;
+    logic        s_axi_rready;
 
     logic [31:0] win_awaddr;
     logic        win_awvalid;
@@ -92,6 +98,9 @@ module r5_request_window_axi_tb;
         .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
         .s_axi_bid(s_axi_bid), .s_axi_bresp(s_axi_bresp),
         .s_axi_bvalid(s_axi_bvalid), .s_axi_bready(s_axi_bready),
+        .s_axi_arid('0), .s_axi_arlen('0), .s_axi_arvalid(1'b0), .s_axi_arready(),
+        .s_axi_rid(s_axi_rid), .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp),
+        .s_axi_rlast(s_axi_rlast), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
         .win_awaddr(win_awaddr), .win_awvalid(win_awvalid), .win_awready(win_awready),
         .win_wdata(win_wdata), .win_wstrb(win_wstrb),
         .win_wvalid(win_wvalid), .win_wready(win_wready),
@@ -277,6 +286,7 @@ module r5_request_window_axi_tb;
         s_axi_wstrb = '0;
         s_axi_wvalid = 1'b0;
         s_axi_bready = 1'b1;
+        s_axi_rready = 1'b1;
         error_clear = 1'b0;
         rx_n = 0;
         rx_packets = 0;

@@ -19,8 +19,8 @@ module r5_packet_queue_provider #(
     parameter logic [31:0] MOVER_WINDOW0_BYTES = 32'h0004_0000,
     parameter logic [31:0] MOVER_WINDOW1_BASE = 32'hfffc_0000,
     parameter logic [31:0] MOVER_WINDOW1_BYTES = 32'h0004_0000,
-    // Host posted request window (r5_request_window) feeds the request stream. Only the
-    // feature bit changes: the window is instantiated by the parent.
+    // Host posted request window (r5_request_window) shares the request stream with the DMA
+    // path. The parent connects the window ports and sets the feature bit.
     parameter integer REQUEST_WINDOW = 0,
     parameter integer REQUEST_WINDOW_HOST_BITS = 512
 ) (
@@ -129,7 +129,7 @@ module r5_packet_queue_provider #(
     output logic                       m_axi_mover_rready,
 
     // Host request window (r5_request_window), used only when REQUEST_WINDOW is set.
-    // The window replaces the request stream above for this provider.
+    // Its packets share the request stream above (see the arbitration below).
     input  logic [31:0]                           request_window_awaddr = '0,
     input  logic                                  request_window_awvalid = 1'b0,
     output logic                                  request_window_awready,
@@ -148,6 +148,10 @@ module r5_packet_queue_provider #(
     logic         rq_tlast;
     logic         rq_tvalid;
     logic         rq_tready;
+    logic         win_start;
+    logic         win_start_ok;
+    logic         win_sel;
+    logic         win_take;
     logic [511:0] win_tdata;
     logic [63:0]  win_tkeep;
     logic [STREAM_ID_BITS-1:0] win_tid;
@@ -160,12 +164,18 @@ module r5_packet_queue_provider #(
     logic [15:0]  rw_count;
     logic [31:0]  rw_last_doorbell;
 
-    assign rq_tdata = REQUEST_WINDOW != 0 ? win_tdata : s_axis_request_tdata;
-    assign rq_tkeep = REQUEST_WINDOW != 0 ? win_tkeep : s_axis_request_tkeep;
-    assign rq_tid = REQUEST_WINDOW != 0 ? win_tid : s_axis_request_tid;
-    assign rq_tlast = REQUEST_WINDOW != 0 ? win_tlast : s_axis_request_tlast;
-    assign rq_tvalid = REQUEST_WINDOW != 0 ? win_tvalid : s_axis_request_tvalid;
-    assign s_axis_request_tready = REQUEST_WINDOW != 0 ? 1'b0 : rq_tready;
+    // The window and the DMA stream share the queue input, packet by packet. A window
+    // packet streams while win_tvalid (win_sel) and holds the DMA stream. A window start
+    // (win_take) waits for an open DMA packet to end, and takes the stream ahead of the
+    // next DMA packet, so neither path is starved.
+    assign win_sel = REQUEST_WINDOW != 0 && win_tvalid;
+    assign win_take = REQUEST_WINDOW != 0 && win_start && win_start_ok;
+    assign rq_tdata = win_sel ? win_tdata : s_axis_request_tdata;
+    assign rq_tkeep = win_sel ? win_tkeep : s_axis_request_tkeep;
+    assign rq_tid = win_sel ? win_tid : s_axis_request_tid;
+    assign rq_tlast = win_sel ? win_tlast : s_axis_request_tlast;
+    assign rq_tvalid = win_sel ? win_tvalid : (s_axis_request_tvalid && !win_take);
+    assign s_axis_request_tready = rq_tready && !win_sel && !win_take;
     assign win_tready = REQUEST_WINDOW != 0 ? rq_tready : 1'b0;
 
     generate
@@ -181,6 +191,7 @@ module r5_packet_queue_provider #(
                 .s_axi_wstrb(request_window_wstrb), .s_axi_wvalid(request_window_wvalid),
                 .s_axi_wready(request_window_wready), .s_axi_bresp(request_window_bresp),
                 .s_axi_bvalid(request_window_bvalid), .s_axi_bready(request_window_bready),
+                .start_req(win_start), .start_ok(win_start_ok),
                 .m_axis_request_tdata(win_tdata), .m_axis_request_tkeep(win_tkeep),
                 .m_axis_request_tid(win_tid), .m_axis_request_tlast(win_tlast),
                 .m_axis_request_tvalid(win_tvalid), .m_axis_request_tready(win_tready),
@@ -193,6 +204,7 @@ module r5_packet_queue_provider #(
             assign request_window_wready = 1'b0;
             assign request_window_bresp = 2'b00;
             assign request_window_bvalid = 1'b0;
+            assign win_start = 1'b0;
             assign win_tdata = '0;
             assign win_tkeep = '0;
             assign win_tid = '0;
@@ -456,6 +468,9 @@ module r5_packet_queue_provider #(
     logic [BEAT_BITS-1:0] rx_input_beat;
     logic [31:0] next_rx_token;
     logic [31:0] tx_stage_token;
+
+    // A window doorbell may start a packet only when no DMA packet is open.
+    assign win_start_ok = !rx_packet_open;
 
     logic identity_valid;
     logic [15:0] runtime_abi;
@@ -1139,12 +1154,17 @@ module r5_packet_queue_provider #(
     end
 
     always_comb begin
+        // With the request window, a packet start waits until the previous packet's slot is
+        // committed (rx_tail moves two cycles after its last beat), so the new packet cannot
+        // write into that slot.
         rq_tready = provider_selected && identity_valid && fault_code == 0 &&
                                 !provider_abort &&
                                 (rx_packet_open ||
                                  (!provider_quiesce &&
                                   rx_count + rx_completion_capture_valid +
-                                      rx_completion_valid < QUEUE_DEPTH));
+                                      rx_completion_valid < QUEUE_DEPTH &&
+                                  (REQUEST_WINDOW == 0 ||
+                                   (!rx_completion_capture_valid && !rx_completion_valid))));
 
         m_axis_response_tvalid = tx_output_valid && provider_selected && identity_valid &&
                                  fault_code == 0 && !provider_abort;
