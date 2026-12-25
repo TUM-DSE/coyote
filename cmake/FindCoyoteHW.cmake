@@ -339,6 +339,11 @@ set(V80_RPU_DIRECT_BYTES 8192)
 # into, and read transmit packets from, R5_0 TCM or OCM.
 set(EN_V80_R5_PROVIDER_MOVER 0 CACHE STRING "Enable the R5 provider packet mover into R5 TCM and OCM")
 
+# Route the host request window (a 512-bit AXI4 leg of the shell, region 0) into the R5 provider
+# request stream. The window shares the stream with the DMA path. Requires the driver built with
+# EN_V80_R5_PROVIDER_REQUEST_ROUTE=1 for MMAP_REQUEST_WINDOW.
+set(EN_V80_R5_PROVIDER_REQUEST_ROUTE 0 CACHE STRING "Route the R5 provider host request window into the request stream")
+
 # Clock uncertainty for HLS synthesis; default 27% since HLS estimates can be different from the actual PnR
 # Therefore, HLS synthesis should always be performed conservatively, with a higher clock uncertainty
 set(HLS_CLOCK_UNCERTAINTY "27" CACHE STRING "HLS synthesis clock uncertainty [%]")
@@ -1110,6 +1115,18 @@ macro(validation_checks_hw)
         endif()
         if(BUILD_APP)
             message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER belongs to static/shell builds")
+        endif()
+    endif()
+
+    if(NOT EN_V80_R5_PROVIDER_REQUEST_ROUTE MATCHES "^[01]$")
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_REQUEST_ROUTE must be 0 or 1")
+    endif()
+    if(EN_V80_R5_PROVIDER_REQUEST_ROUTE)
+        if(NOT EN_V80_R5_PROVIDER OR NOT FDEV_NAME STREQUAL "v80")
+            message(FATAL_ERROR "EN_V80_R5_PROVIDER_REQUEST_ROUTE requires FDEV_NAME=v80 and EN_V80_R5_PROVIDER=1")
+        endif()
+        if(BUILD_APP)
+            message(FATAL_ERROR "EN_V80_R5_PROVIDER_REQUEST_ROUTE belongs to shell builds")
         endif()
     endif()
 

@@ -40,6 +40,10 @@ module design_dynamic_top #(
     AXI4L.s                                     s_axi_r5_provider,
     AXI4L.s                                     s_axi_coprocessor_ctrl,
 {% endif %}
+{% if cnfg.en_v80_r5_provider_request_route %}
+    // R5 provider host request window (512-bit AXI4 leg, write bursts)
+    AXI4.s                                      s_axi_r5_window,
+{% endif %}
 {% if cnfg.en_rpu_direct_ctrl %}
     AXI4L.s                                     s_axi_r5_direct,
 {% endif %}
@@ -1805,12 +1809,53 @@ module design_dynamic_top #(
     AXI4L #(.AXI4L_ADDR_BITS(COPROCESSOR_MMIO_ADDR_BITS), .AXI4L_DATA_BITS(COPROCESSOR_MMIO_DATA_BITS)) axi_coprocessor_direct [1] ();
 {% endif %}
 
+{% if cnfg.en_v80_r5_provider_request_route %}
+    // Host request window: the write leg feeds r5_request_window_axi, which splits each
+    // burst into window beats. The window sits at a 4 KB offset, so only the low 12 address
+    // bits are passed. Reads answer DECERR.
+    logic [31:0] r5_window_awaddr;
+    logic r5_window_awvalid;
+    logic r5_window_awready;
+    logic [511:0] r5_window_wdata;
+    logic [63:0] r5_window_wstrb;
+    logic r5_window_wvalid;
+    logic r5_window_wready;
+    logic [1:0] r5_window_bresp;
+    logic r5_window_bvalid;
+    logic r5_window_bready;
+
+    r5_request_window_axi #(
+        .ID_BITS(6)
+    ) inst_r5_window_leg (
+        .aclk(aclk), .aresetn(aresetn),
+        .s_axi_awid(s_axi_r5_window.awid), .s_axi_awaddr({20'd0, s_axi_r5_window.awaddr[11:0]}),
+        .s_axi_awlen(s_axi_r5_window.awlen), .s_axi_awvalid(s_axi_r5_window.awvalid),
+        .s_axi_awready(s_axi_r5_window.awready),
+        .s_axi_wdata(s_axi_r5_window.wdata), .s_axi_wstrb(s_axi_r5_window.wstrb),
+        .s_axi_wvalid(s_axi_r5_window.wvalid), .s_axi_wready(s_axi_r5_window.wready),
+        .s_axi_bid(s_axi_r5_window.bid), .s_axi_bresp(s_axi_r5_window.bresp),
+        .s_axi_bvalid(s_axi_r5_window.bvalid), .s_axi_bready(s_axi_r5_window.bready),
+        .s_axi_arid(s_axi_r5_window.arid), .s_axi_arlen(s_axi_r5_window.arlen),
+        .s_axi_arvalid(s_axi_r5_window.arvalid), .s_axi_arready(s_axi_r5_window.arready),
+        .s_axi_rid(s_axi_r5_window.rid), .s_axi_rdata(s_axi_r5_window.rdata),
+        .s_axi_rresp(s_axi_r5_window.rresp), .s_axi_rlast(s_axi_r5_window.rlast),
+        .s_axi_rvalid(s_axi_r5_window.rvalid), .s_axi_rready(s_axi_r5_window.rready),
+        .win_awaddr(r5_window_awaddr), .win_awvalid(r5_window_awvalid),
+        .win_awready(r5_window_awready), .win_wdata(r5_window_wdata),
+        .win_wstrb(r5_window_wstrb), .win_wvalid(r5_window_wvalid),
+        .win_wready(r5_window_wready), .win_bresp(r5_window_bresp),
+        .win_bvalid(r5_window_bvalid), .win_bready(r5_window_bready)
+    );
+{% endif %}
     r5_coprocessor_provider_stack #(
         .QUEUE_DEPTH({{ cnfg.v80_r5_provider_depth | default(4, true) }}),
 {% if cnfg.en_v80_r5_provider_mover %}
         .MOVER_ENABLE(1),
 {% endif %}
         .MAX_PACKET_BEATS({{ cnfg.v80_r5_provider_max_beats | default(64, true) }})
+{% if cnfg.en_v80_r5_provider_request_route %}
+        , .REQUEST_WINDOW(1), .REQUEST_WINDOW_HOST_BITS(512)
+{% endif %}
     ) inst_r5_provider (
         .aclk(aclk), .aresetn(aresetn), .application_decoupled(decouple_r5_provider[0]),
         .cpu_awaddr(s_axi_r5_provider.awaddr), .cpu_awprot(s_axi_r5_provider.awprot),
@@ -1876,7 +1921,12 @@ module design_dynamic_top #(
         .status_bound(r5_status_bound), .status_ready(r5_status_ready),
         .status_fault(r5_status_fault), .status_quiesced(r5_status_quiesced),
         .status_idle(r5_status_idle), .status_state(r5_status_state),
-        .status_endpoint(r5_status_endpoint), .status_generation(r5_status_generation){% if cnfg.en_v80_r5_provider_mover %},
+        .status_endpoint(r5_status_endpoint), .status_generation(r5_status_generation){% if cnfg.en_v80_r5_provider_request_route %},
+        .request_window_awaddr(r5_window_awaddr), .request_window_awvalid(r5_window_awvalid),
+        .request_window_awready(r5_window_awready), .request_window_wdata(r5_window_wdata),
+        .request_window_wstrb(r5_window_wstrb), .request_window_wvalid(r5_window_wvalid),
+        .request_window_wready(r5_window_wready), .request_window_bresp(r5_window_bresp),
+        .request_window_bvalid(r5_window_bvalid), .request_window_bready(r5_window_bready){% endif %}{% if cnfg.en_v80_r5_provider_mover %},
         .m_axi_mover_awaddr(m_axi_r5_mover.awaddr),
         .m_axi_mover_awlen(m_axi_r5_mover.awlen),
         .m_axi_mover_awsize(m_axi_r5_mover.awsize),

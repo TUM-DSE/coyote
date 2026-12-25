@@ -40,6 +40,8 @@ proc cr_bd_design_ctrl { parentCell } {
 
   set design_name design_ctrl
   set app_reset_copies [expr {[info exists cnfg(en_app_reset_copies)] && $cnfg(en_app_reset_copies) == 1}]
+  # R5 provider request window leg (512-bit), routed only when EN_V80_R5_PROVIDER_REQUEST_ROUTE is set.
+  set r5_window_route [expr {[info exists cnfg(en_v80_r5_provider_request_route)] && $cnfg(en_v80_r5_provider_request_route) eq 1}]
   if {$app_reset_copies && ($cnfg(n_reg) < 1 || $cnfg(n_reg) > 15)} {
     error "Independent application resets require 1..15 regions"
   }
@@ -116,6 +118,29 @@ proc cr_bd_design_ctrl { parentCell } {
     CONFIG.NUM_READ_THREADS {2} \
     CONFIG.NUM_WRITE_THREADS {2} \
   ] $axi_main
+
+  # R5 provider request window (512-bit AXI4, region 0 provider)
+  if {$r5_window_route} {
+    set axi_r5_window [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 axi_r5_window ]
+    set_property -dict [ list \
+      CONFIG.ADDR_WIDTH {64} \
+      CONFIG.DATA_WIDTH {512} \
+      CONFIG.ID_WIDTH {6} \
+      CONFIG.HAS_BRESP {1} \
+      CONFIG.HAS_BURST {1} \
+      CONFIG.HAS_CACHE {1} \
+      CONFIG.HAS_LOCK {1} \
+      CONFIG.HAS_PROT {1} \
+      CONFIG.HAS_QOS {0} \
+      CONFIG.HAS_REGION {0} \
+      CONFIG.HAS_RRESP {1} \
+      CONFIG.HAS_WSTRB {1} \
+      CONFIG.NUM_READ_OUTSTANDING {8} \
+      CONFIG.NUM_WRITE_OUTSTANDING {8} \
+      CONFIG.PROTOCOL {AXI4} \
+      CONFIG.READ_WRITE_MODE {READ_WRITE} \
+    ] $axi_r5_window
+  }
 
   # Debug Hub IP control
   if {$cnfg(en_pr) eq 0} {
@@ -203,6 +228,9 @@ proc cr_bd_design_ctrl { parentCell } {
                     append cmd ":axim_ctrl_$i"
                 }
             }
+            if {$r5_window_route} {
+                append cmd ":axi_r5_window"
+            }
             append cmd "} \
               CONFIG.ASSOCIATED_RESET {aresetn} \
   ] \$aclk"
@@ -259,6 +287,11 @@ proc cr_bd_design_ctrl { parentCell } {
     set ic0_mi [expr {2*$cnfg(n_reg) + 1}]
   } else {
     set ic0_mi [expr {$cnfg(n_reg) + 1}]
+  }
+  # The request-window leg takes the last global MI.
+  set g_r5_window $ic0_mi
+  if {$r5_window_route} {
+    incr ic0_mi
   }
 
   set ctrl_max_mi 16
@@ -364,6 +397,10 @@ proc cr_bd_design_ctrl { parentCell } {
     }
   }
 
+  if {$r5_window_route} {
+    connect_bd_intf_net [get_bd_intf_ports axi_r5_window] [get_bd_intf_pins [cyt_ctrl_mi_pin $g_r5_window $ctrl_cascade $ctrl_max_mi]]
+  }
+
   if {$cnfg(en_pr) eq 0} {
     connect_bd_intf_net [get_bd_intf_ports axi_debug_hub] [get_bd_intf_pins axi_dbg_hub_0/S_AXI]
   }
@@ -438,6 +475,11 @@ proc cr_bd_design_ctrl { parentCell } {
       set cmd [format "create_bd_addr_seg -range 0x00040000 -offset 0x000%02x0000 \[get_bd_addr_spaces /axi_main] \[get_bd_addr_segs axi_ctrl_$i/Reg] SEG_axi_ctrl_$i\_Reg" [expr {0x10 + $i * 4}]]
       eval $cmd
     }
+  }
+
+  # Request window: 4 KB at axi_main + 0x0200_0000 (REQUEST_WINDOW_OFFS in driver/include/coyote_defs.h).
+  if {$r5_window_route} {
+    create_bd_addr_seg -range 0x00001000 -offset 0x02000000 [get_bd_addr_spaces /axi_main] [get_bd_addr_segs axi_r5_window/Reg] SEG_axi_r5_window_Reg
   }
 
   if {$cnfg(en_pr) eq 0} {

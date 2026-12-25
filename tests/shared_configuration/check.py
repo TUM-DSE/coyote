@@ -48,7 +48,7 @@ def run_cmake(build, board, values, *, app=False, shell_path=None, local=None, i
     args.extend(f"-D{key}={selected[key]}" for key in (
         "PCIE_GEN", "ACLK_F", "SCLK_F", "V80_R5_PROVIDER_QUEUE_DEPTH",
         "V80_R5_PROVIDER_MAX_PACKET_BEATS", "PMTU_HOST", "PMTU_CARD",
-        "PMTU_RDMA", "PMTU_TCP", "PMTU_BYTES") if key in selected)
+        "PMTU_RDMA", "PMTU_TCP", "PMTU_BYTES", "EN_V80_R5_PROVIDER_REQUEST_ROUTE") if key in selected)
     result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return result
 
@@ -124,6 +124,20 @@ with tempfile.TemporaryDirectory(prefix="coyote-shared-config-") as temp:
     assert result.returncode == 0, result.stdout
     baseline_by_board["u280"] = render(u280_default, "u280")
     print("SHARED_CONFIGURATION_DEFAULT_PASS")
+
+    # The R5 provider request route is opt-in: enabling it changes the rendered shell,
+    # and the route leg, adapter and window connections appear only then.
+    route = work / "provider-request-route"
+    result = run_cmake(route, "v80", config(EN_V80_R5_PROVIDER=1, EN_PR=0, EN_SHELL_PBLOCK=1,
+                                            EN_V80_R5_PROVIDER_REQUEST_ROUTE=1))
+    assert result.returncode == 0, result.stdout
+    route_base = (route / "base.tcl").read_text()
+    assert "set cfg(en_v80_r5_provider_request_route) 1" in route_base
+    route_shell, route_dynamic = render(route, "v80")
+    assert "REQUEST_WINDOW(1)" in route_dynamic and "inst_r5_window_leg" in route_dynamic
+    assert "s_axi_r5_window" in route_dynamic and "s_axi_r5_window(axi_r5_window)" in route_shell
+    assert "axi_r5_window_awid" in (route / "coyote-shared-configuration_shell/hdl/shell_ctrl.sv").read_text()
+    print("SHARED_CONFIGURATION_PROVIDER_REQUEST_ROUTE_PASS")
 
     # A flat V80 build may use 32 regions with a rebuilt static layer; its
     # existing PR limit stays at 15.
@@ -256,6 +270,8 @@ with tempfile.TemporaryDirectory(prefix="coyote-shared-config-") as temp:
 
     rejects = [
         ("host-noc-board", "u280", config(EN_HOST_NOC=1), "EN_HOST_NOC requires V80"),
+        ("request-route-without-provider", "v80", config(EN_V80_R5_PROVIDER_REQUEST_ROUTE=1),
+         "EN_V80_R5_PROVIDER_REQUEST_ROUTE requires"),
         ("raw-stack-mode", "v80", config(EN_NET_RAW=1, NET_RAW_VFPGA_ID=0, EN_STATS=1), "EN_NET_RAW bypasses the network stack"),
         ("aurora-qsfp-conflict", "u280", config(EN_AURORA_1=1, EN_NET_1=1), "EN_AURORA_1 and EN_NET_1 both enabled"),
         ("region-limit-with-pr", "v80", config(N_REGIONS=32, EN_PR=1), "Max 15 vFPGAs supported"),
