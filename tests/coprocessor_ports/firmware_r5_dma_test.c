@@ -401,7 +401,7 @@ static void check_receive(size_t bytes, uint8_t *buffer, bool blocks, bool reach
         assert(metadata.beat_id[index] == 5u);
     }
     assert(provider.window[CYT_REG_RX_POP / 4u] == 9u);
-    assert(provider.dma_words == dma_words);
+    assert(provider.dma_words == (CYT_PROVIDER_R5_RX_DMA ? dma_words : 0u));
     printf("receive %zu B: %u DMA words, %u single accesses\n", bytes, provider.dma_words,
            provider.single_accesses);
 }

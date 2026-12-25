@@ -398,9 +398,23 @@ static bool r5_fill_wait(void *context) {
     return adma_fills_ok;
 }
 
+/* 0 copies received packets with core bursts, so they do not share the DMA with fills. */
+#ifndef CYT_PROVIDER_R5_RX_DMA
+#define CYT_PROVIDER_R5_RX_DMA 1
+#endif
+
 static bool r5_read_blocks(void *context, const struct cyt_provider_block *blocks, size_t count) {
+    size_t block;
     (void)context;
-    return adma_blocks(blocks, count, false);
+    if (CYT_PROVIDER_R5_RX_DMA) {
+        return adma_blocks(blocks, count, false);
+    }
+    R5_DSB();
+    for (block = 0u; block < count; ++block) {
+        cpu_copy(&blocks[block], false);
+    }
+    R5_DSB();
+    return true;
 }
 
 static bool r5_write_blocks(void *context, const struct cyt_provider_block *blocks, size_t count) {
