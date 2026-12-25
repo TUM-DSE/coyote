@@ -547,8 +547,9 @@ static enum cyt_provider_result mover_complete(cyt_provider *provider,
 }
 
 /* Send through the mover: the pull reads the buffer after the doorbell. The send
- * returns once the doorbell is posted, so the buffer must not change until the next
- * send or receive returns; the result of the pull is returned by the next send. */
+ * returns once the doorbell is posted, so the buffer must not change until
+ * cyt_provider_send_complete or the next send or receive returns; the result of the
+ * pull is returned by the first of them. */
 static enum cyt_provider_result mover_send(cyt_provider *provider, uint32_t address,
                                            size_t length, uint8_t id,
                                            struct cyt_provider_wait *wait) {
@@ -572,6 +573,15 @@ static enum cyt_provider_result mover_send(cyt_provider *provider, uint32_t addr
     }
     provider->mover_tx_outstanding = true;
     return CYT_PROVIDER_OK;
+}
+
+enum cyt_provider_result cyt_provider_send_complete(
+    cyt_provider *provider,
+    struct cyt_provider_wait *wait) {
+    if (provider == (void *)0 || !provider->mover_tx_outstanding) {
+        return CYT_PROVIDER_OK;
+    }
+    return mover_complete(provider, wait);
 }
 
 static bool uniform_beat_ids(const struct cyt_provider_packet_metadata *metadata,
