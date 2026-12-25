@@ -34,7 +34,8 @@ module r5_provider_mover_tb #(
     parameter integer MOVER_BITS = 128,
     parameter integer READ_LATENCY = 24,
     parameter integer WRITE_LATENCY = 24,
-    parameter integer RANDOM_STALLS = 1
+    parameter integer RANDOM_STALLS = 1,
+    parameter integer RX_SUMMARY = 0
 );
     localparam integer MB = MOVER_BITS / 8;
     localparam logic [31:0] TCM = 32'hffe0_0000;
@@ -97,7 +98,8 @@ module r5_provider_mover_tb #(
         .QUEUE_DEPTH(4),
         .MMIO_TIMEOUT_CYCLES(32),
         .MOVER_ENABLE(1),
-        .MOVER_DATA_BITS(MOVER_BITS)
+        .MOVER_DATA_BITS(MOVER_BITS),
+        .MOVER_RX_SUMMARY(RX_SUMMARY)
     ) dut (
         .aclk(clk), .aresetn(resetn),
         .provider_selected(selected), .provider_quiesce(quiesce),
@@ -415,6 +417,9 @@ module r5_provider_mover_tb #(
     longint unsigned first_response_cycle;
     longint unsigned last_response_cycle;
 
+    // A zero request with one nonzero byte at `position` (none if negative), and
+    // nonzero stale bytes past the packet end in the final beat.
+    integer single_position = -1;
     task automatic send_request(input integer seed, input integer bytes, input logic [5:0] id);
         integer beat;
         integer lane;
@@ -423,8 +428,13 @@ module r5_provider_mover_tb #(
             for (beat = 0; beat * 64 < bytes; beat = beat + 1) begin
                 @(negedge clk);
                 for (lane = 0; lane < 64; lane = lane + 1)
-                    request_tdata[lane*8 +: 8] = beat * 64 + lane < bytes ?
-                                                 request_byte(seed, beat * 64 + lane) : 8'd0;
+                    if (seed < 0)
+                        request_tdata[lane*8 +: 8] =
+                            beat * 64 + lane >= bytes ? 8'hc3 :
+                            (beat * 64 + lane == single_position ? 8'h01 << (lane % 8) : 8'd0);
+                    else
+                        request_tdata[lane*8 +: 8] = beat * 64 + lane < bytes ?
+                                                     request_byte(seed, beat * 64 + lane) : 8'd0;
                 request_tkeep = bytes - beat * 64 >= 64 ? ~64'd0 :
                                 (64'd1 << (bytes - beat * 64)) - 64'd1;
                 request_tid = id;
@@ -577,8 +587,25 @@ module r5_provider_mover_tb #(
                 assert(memory_byte(RX_DESCRIPTOR + 16 + index) ==
                        {1'b0, index == beats - 1, id})
                     else $fatal(1, "descriptor attribute %0d", index);
+            assert(memory_word(RX_DESCRIPTOR + 12) ==
+                   (RX_SUMMARY != 0 ? expected_summary(buffer, bytes) : 32'd0))
+                else $fatal(1, "descriptor summary %h, expected %h", memory_word(RX_DESCRIPTOR + 12),
+                            RX_SUMMARY != 0 ? expected_summary(buffer, bytes) : 32'd0);
         end
     endtask
+
+    // The summary of a request as the firmware would compute it from the pushed bytes:
+    // bit b set when a byte of beat b (b < 32) below the packet length is nonzero.
+    function automatic logic [31:0] expected_summary(input logic [31:0] buffer,
+                                                     input integer bytes);
+        integer offset;
+        begin
+            expected_summary = '0;
+            for (offset = 0; offset < bytes && offset < 32 * 64; offset = offset + 1)
+                if (memory_byte(buffer + offset) != 8'd0)
+                    expected_summary[offset / 64] = 1'b1;
+        end
+    endfunction
 
     // ---------------------------------------------------------------- sequence
     logic [31:0] value;
@@ -643,6 +670,45 @@ module r5_provider_mover_tb #(
         axil_read(16'h01dc, value, 2'b00);
         assert(value[3:0] == 4'd0 && value[23:16] == 8'd0) else $fatal(1, "mover status %h", value);
         assert(idle) else $fatal(1, "provider not idle after the push");
+    endtask
+
+    // The summary against single nonzero bytes: every beat of an 808 B request, at its
+    // first, middle and last byte and at the last packet byte, plus the all-zero
+    // request. Bytes past the packet end are nonzero on the wire and must not count.
+    task automatic check_summary_positions;
+        integer beat;
+        integer which;
+        integer position;
+        logic [31:0] summary;
+        begin
+            for (beat = -1; beat < (REQUEST_BYTES + 63) / 64; beat = beat + 1) begin
+                for (which = 0; which < (beat < 0 ? 1 : 4); which = which + 1) begin
+                    position = beat < 0 ? -1 :
+                               which == 0 ? beat * 64 :
+                               which == 1 ? beat * 64 + 29 :
+                               which == 2 ? beat * 64 + 63 : REQUEST_BYTES - 1;
+                    if (position >= REQUEST_BYTES) position = REQUEST_BYTES - 1;
+                    single_position = position;
+                    fill_sentinel(RX_BUFFER, 1024);
+                    clear_word(RX_DESCRIPTOR);
+                    axil_write(16'h01cc, 32'd1, 2'b00);
+                    send_request(-1, REQUEST_BYTES, 6'd7);
+                    wait_token(token);
+                    summary = memory_word(RX_DESCRIPTOR + 12);
+                    assert(summary == (RX_SUMMARY == 0 || position < 0 ? 32'd0 :
+                                       32'd1 << (position / 64)))
+                        else $fatal(1, "summary %h for a nonzero byte at %0d", summary, position);
+                    for (index = 0; index < REQUEST_BYTES; index = index + 1)
+                        assert(memory_byte(RX_BUFFER + index) ==
+                               (index == position ? 8'h01 << (index % 64 % 8) : 8'd0))
+                            else $fatal(1, "pushed byte %0d of the single-byte request", index);
+                    wait_mover_idle();
+                end
+            end
+            single_position = -1;
+            $display("summary: %0d single-byte requests and the zero request",
+                     4 * ((REQUEST_BYTES + 63) / 64));
+        end
     endtask
 
     // The same request through the register path reads the same words.
@@ -882,7 +948,8 @@ module r5_provider_mover_tb #(
         wait_cycles(3);
 
         axil_read(16'h0158, value, 2'b00);
-        assert(value == 32'h8000_0007) else $fatal(1, "feature word %h", value);
+        assert(value == (RX_SUMMARY != 0 ? 32'h8000_000f : 32'h8000_0007))
+            else $fatal(1, "feature word %h", value);
         axil_write(16'h0040, 32'd1, 2'b00);
         axil_write(16'h0044, 32'd1, 2'b00);
         for (index = 0; index < 8; index = index + 1)
@@ -898,6 +965,7 @@ module r5_provider_mover_tb #(
         check_configuration();
         check_push_armed_early();
         check_push_matches_register_path();
+        check_summary_positions();
         check_push_armed_late();
         check_pull_matches_register_path();
         check_pull_lengths();
