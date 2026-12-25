@@ -70,10 +70,17 @@ static bool r5_write32(void *context, uint16_t offset, uint32_t value) {
     return true;
 }
 
-/* Consecutive registers without read side effects, read as one load-multiple of the exact
- * word count (eight words per instruction), so the core issues them as one burst. An LDM
- * from Device memory may be restarted after an exception, which repeats reads; these
- * registers have no read side effects. */
+/* Consecutive registers without read side effects, read as load-multiples. Each LDM reads
+ * an even number of words from an 8-byte aligned address (eight words per instruction), so
+ * every 64-bit beat of its burst holds two requested words; a word that would share a beat
+ * with an unrequested one (an unaligned first word, an odd last word) is a single load.
+ * The register window answers reads of unassigned offsets with DECERR, so a beat must not
+ * cover one. An LDM from Device memory may be restarted after an exception, which repeats
+ * reads; these registers have no read side effects. CYT_PROVIDER_R5_REGISTER_BURSTS=0 reads
+ * every word with a single load. */
+#ifndef CYT_PROVIDER_R5_REGISTER_BURSTS
+#define CYT_PROVIDER_R5_REGISTER_BURSTS 1
+#endif
 #if !defined(CYT_PROVIDER_R5_HOST_MODEL)
 #define R5_LDM_COPY(registers)                                                        \
     __asm__ volatile("ldm %0, {" registers "}\n\tstm %1, {" registers "}"         \
@@ -87,34 +94,35 @@ static bool r5_read_registers(void *context, uint16_t offset, size_t words, uint
     uint32_t *target = values;
     (void)context;
     R5_DSB();
+#if CYT_PROVIDER_R5_REGISTER_BURSTS
+    if ((offset & 7u) != 0u && words != 0u) {
+        *target++ = *source++;
+        --words;
+    }
     for (; words >= 8u; words -= 8u, source += 8, target += 8) {
         R5_LDM_COPY("r4-r10, r12");
     }
-    switch (words) {
-    case 7u:
-        R5_LDM_COPY("r4-r10");
-        break;
+    switch (words & ~(size_t)1u) {
     case 6u:
         R5_LDM_COPY("r4-r9");
-        break;
-    case 5u:
-        R5_LDM_COPY("r4-r8");
         break;
     case 4u:
         R5_LDM_COPY("r4-r7");
         break;
-    case 3u:
-        R5_LDM_COPY("r4-r6");
-        break;
     case 2u:
         R5_LDM_COPY("r4-r5");
-        break;
-    case 1u:
-        *target = *source;
         break;
     default:
         break;
     }
+    if ((words & 1u) != 0u) {
+        target[words - 1u] = source[words - 1u];
+    }
+#else
+    for (; words != 0u; --words) {
+        *target++ = *source++;
+    }
+#endif
     R5_DMB();
     return true;
 }
