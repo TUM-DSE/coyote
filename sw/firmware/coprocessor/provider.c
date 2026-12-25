@@ -378,12 +378,14 @@ static enum cyt_provider_result receive_blocks(
     return CYT_PROVIDER_OK;
 }
 
-/* Pops the head packet after checking that the binding did not change during the read. */
+/* Pops the head packet after checking that the binding did not change during the read.
+ * The rest of a pre-staged fill then runs while the request is decoded. */
 static enum cyt_provider_result pop_received(
     cyt_provider *provider,
     uint32_t generation_before,
     uint32_t token) {
     uint32_t generation_after;
+    enum cyt_provider_result result;
     if (!read32(provider, CYT_REG_ACTIVE_GENERATION, &generation_after) ||
         generation_after != generation_before) {
         return CYT_PROVIDER_STALE;
@@ -391,7 +393,11 @@ static enum cyt_provider_result pop_received(
     if (!write32(provider, CYT_REG_RX_POP, token)) {
         return CYT_PROVIDER_BUS_ERROR;
     }
-    return read_last_result(provider);
+    result = read_last_result(provider);
+    if (provider->prestaged) {
+        provider->transport.fill_advance(provider->transport.context, true);
+    }
+    return result;
 }
 
 enum cyt_provider_result cyt_provider_receive(
@@ -421,6 +427,9 @@ enum cyt_provider_result cyt_provider_receive(
         provider->prestage_due = false;
         prestage(provider, provider->prestage_token, provider->prestage_length,
                  provider->prestage_id);
+    }
+    if (provider->prestaged) {
+        provider->transport.fill_advance(provider->transport.context, false);
     }
     for (;;) {
         if (!read32(provider, CYT_REG_RX_STATUS, &rx_status)) {
@@ -571,7 +580,8 @@ static void prestage(cyt_provider *provider, uint32_t token, size_t length, uint
 /* Asks for the next stage to be pre-staged at the next receive, which runs while the
  * response travels to the host and before the next request arrives. */
 static void prestage_later(cyt_provider *provider, uint32_t token, size_t length, uint8_t id) {
-    provider->prestage_due = provider->transport.fill_start != (void *)0 && id < 64u;
+    provider->prestage_due = provider->transport.fill_start != (void *)0 &&
+                             provider->transport.fill_advance != (void *)0 && id < 64u;
     provider->prestage_token = token;
     provider->prestage_length = length;
     provider->prestage_id = id;

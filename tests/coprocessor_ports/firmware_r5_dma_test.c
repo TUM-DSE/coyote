@@ -458,6 +458,22 @@ static void send_from(cyt_provider *opened, size_t bytes, const uint8_t *data, u
            provider.single_accesses - single);
 }
 
+/* Receives a request on an open provider while a fill may be running. */
+static void receive_on(cyt_provider *opened) {
+    static _Alignas(8) uint8_t buffer[4096];
+    struct cyt_provider_packet_metadata metadata;
+    struct cyt_provider_wait wait = {.polls_left = 1u};
+    size_t length;
+    size_t index;
+    load_request(REQUEST_BYTES);
+    assert(cyt_provider_receive(opened, buffer, sizeof(buffer), &length, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(length == REQUEST_BYTES);
+    for (index = 0u; index < REQUEST_BYTES; ++index) {
+        assert(buffer[index] == request_byte(index));
+    }
+}
+
 static void send_on(cyt_provider *opened, size_t bytes, const uint8_t *data, uint8_t id,
                     const char *what) {
     send_from(opened, bytes, data, id, what, false);
@@ -526,6 +542,15 @@ int main(void) {
     assert(provider.critical_writes == nonzero_words(sparse[1], RESPONSE_BYTES));
     send_on(opened, RESPONSE_BYTES, buffer, 3u, "pre-staged dense");
     assert(provider.critical_writes == nonzero_words(buffer, RESPONSE_BYTES));
+    /* As in service: idle polls, then a request read while the fill runs, then the send. */
+    poll_receive(opened);
+    poll_receive(opened);
+    receive_on(opened);
+    send_from(opened, RESPONSE_BYTES, sparse[2], 3u, "after a receive", true);
+    assert(provider.critical_writes == nonzero_words(sparse[2], RESPONSE_BYTES));
+    receive_on(opened);
+    send_from(opened, RESPONSE_BYTES, sparse[0], 3u, "after a receive", true);
+    assert(provider.critical_writes == nonzero_words(sparse[0], RESPONSE_BYTES));
 
     /* A rebind clears the open stage and moves the token: the pre-staged commit is refused
      * and the send stages in full. */

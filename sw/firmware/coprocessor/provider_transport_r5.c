@@ -199,12 +199,22 @@ static uint32_t adma_register(unsigned channel, uint32_t offset) {
     return ADMA_BASE + channel * ADMA_CHANNEL_STRIDE + offset;
 }
 
-/* Fill channels in use since the last r5_fill_wait. */
-static unsigned adma_fills_active;
+/* Background fills: the part of each fill left to issue, and whether its channel runs. */
+struct adma_fill {
+    uint32_t window;
+    uint32_t words;
+    uint32_t value;
+    bool running;
+};
+static struct adma_fill adma_fills[ADMA_FILL_CHANNELS];
+static bool adma_fills_ok;
 
 static void adma_initialize(void) {
     unsigned channel;
-    adma_fills_active = 0u;
+    for (channel = 0u; channel < ADMA_FILL_CHANNELS; ++channel) {
+        adma_fills[channel] = (struct adma_fill){0u, 0u, 0u, false};
+    }
+    adma_fills_ok = true;
     for (channel = 0u; channel < ADMA_FILL_CHANNEL0 + ADMA_FILL_CHANNELS; ++channel) {
         cyt_r5_bus_write32(adma_register(channel, ADMA_CTRL2), 0u);
         cyt_r5_bus_write32(adma_register(channel, ADMA_IDS), ADMA_ISR_ALL);
@@ -291,54 +301,101 @@ static bool adma_blocks(const struct cyt_provider_block *blocks, size_t count, b
     return ok;
 }
 
-/* Each fill goes to its own fill channel and is not waited for. The DMA part starts on
- * an 8-byte window boundary and has an even word count; the core writes the words
- * before and after it. */
+/* A fill moves CYT_PROVIDER_R5_FILL_CHUNK_WORDS words per step while the provider waits for
+ * a request, so a request that arrives meanwhile queues behind at most one chunk per
+ * fill; the rest goes in one transfer once the request has been read. 0 holds every fill
+ * until then. */
+#ifndef CYT_PROVIDER_R5_FILL_CHUNK_WORDS
+#define CYT_PROVIDER_R5_FILL_CHUNK_WORDS 32u
+#endif
+
+/* Each fill goes to its own fill channel. The DMA part starts on an 8-byte window
+ * boundary and has an even word count; the core writes the words before and after it. */
 static bool r5_fill_start(void *context, const struct cyt_provider_fill *fills, size_t count) {
     size_t index;
     (void)context;
-    if (count > ADMA_FILL_CHANNELS || adma_fills_active != 0u) {
+    if (count > ADMA_FILL_CHANNELS) {
         return false;
     }
-    R5_DSB();
+    for (index = 0u; index < ADMA_FILL_CHANNELS; ++index) {
+        if (adma_fills[index].running || adma_fills[index].words != 0u) {
+            return false;
+        }
+    }
+    adma_fills_ok = true;
     for (index = 0u; index < count; ++index) {
         const struct cyt_provider_fill *fill = &fills[index];
-        const unsigned channel = ADMA_FILL_CHANNEL0 + (unsigned)index;
         const size_t head = (fill->offset & 4u) != 0u ? 1u : 0u;
         const size_t span = fill->words > head ? (fill->words - head) & ~(size_t)1u : 0u;
         size_t word;
-        if (span != 0u) {
-            unsigned lane;
-            for (lane = 0u; lane < 4u; ++lane) {
-                cyt_r5_bus_write32(adma_register(channel, ADMA_WR_ONLY_WORD0 + lane * 4u),
-                                   fill->value);
-            }
-            adma_start(channel, 0u, PROVIDER_BASE + fill->offset + (uint32_t)head * 4u,
-                       (uint32_t)span * 4u);
-            adma_fills_active |= 1u << index;
-        }
+        unsigned lane;
         for (word = 0u; word < fill->words; ++word) {
             if (word < head || word >= head + span) {
                 cyt_r5_bus_write32(PROVIDER_BASE + fill->offset + (uint32_t)word * 4u, fill->value);
             }
         }
+        for (lane = 0u; lane < 4u; ++lane) {
+            cyt_r5_bus_write32(adma_register(ADMA_FILL_CHANNEL0 + (unsigned)index,
+                                             ADMA_WR_ONLY_WORD0 + lane * 4u),
+                               fill->value);
+        }
+        adma_fills[index] = (struct adma_fill){
+            PROVIDER_BASE + fill->offset + (uint32_t)head * 4u, (uint32_t)span, fill->value, false};
     }
     return true;
 }
 
-static bool r5_fill_wait(void *context) {
-    bool ok = true;
+static void r5_fill_advance(void *context, bool all) {
     unsigned index;
     (void)context;
     for (index = 0u; index < ADMA_FILL_CHANNELS; ++index) {
-        if ((adma_fills_active & (1u << index)) != 0u &&
-            !adma_wait(ADMA_FILL_CHANNEL0 + index)) {
-            ok = false;
+        struct adma_fill *fill = &adma_fills[index];
+        const unsigned channel = ADMA_FILL_CHANNEL0 + index;
+        uint32_t words;
+        if (fill->running) {
+            const uint32_t status = cyt_r5_bus_read32(adma_register(channel, ADMA_ISR));
+            if ((status & (ADMA_ISR_DONE | ADMA_ISR_ERROR)) == 0u) {
+                continue;
+            }
+            cyt_r5_bus_write32(adma_register(channel, ADMA_ISR), status);
+            adma_fills_ok = adma_fills_ok && (status & ADMA_ISR_ERROR) == 0u;
+            fill->running = false;
+        }
+        if (all) {
+            words = fill->words;
+        } else if (CYT_PROVIDER_R5_FILL_CHUNK_WORDS == 0u) {
+            words = 0u;
+        } else {
+            words = fill->words > CYT_PROVIDER_R5_FILL_CHUNK_WORDS
+                        ? CYT_PROVIDER_R5_FILL_CHUNK_WORDS : fill->words;
+        }
+        if (words != 0u) {
+            R5_DSB();
+            adma_start(channel, 0u, fill->window, words * 4u);
+            fill->window += words * 4u;
+            fill->words -= words;
+            fill->running = true;
         }
     }
-    adma_fills_active = 0u;
+}
+
+static bool r5_fill_wait(void *context) {
+    unsigned index;
+    bool busy = true;
+    (void)context;
+    while (busy) {
+        busy = false;
+        r5_fill_advance(context, true);
+        for (index = 0u; index < ADMA_FILL_CHANNELS; ++index) {
+            if (adma_fills[index].running) {
+                adma_fills_ok = adma_wait(ADMA_FILL_CHANNEL0 + index) && adma_fills_ok;
+                adma_fills[index].running = false;
+            }
+            busy = busy || adma_fills[index].words != 0u;
+        }
+    }
     R5_DSB();
-    return ok;
+    return adma_fills_ok;
 }
 
 static bool r5_read_blocks(void *context, const struct cyt_provider_block *blocks, size_t count) {
@@ -364,6 +421,7 @@ void cyt_provider_install_r5_transport(void) {
         .read_blocks = r5_read_blocks,
         .write_blocks = r5_write_blocks,
         .fill_start = r5_fill_start,
+        .fill_advance = r5_fill_advance,
         .fill_wait = r5_fill_wait,
 #endif
     };
