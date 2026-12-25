@@ -338,6 +338,9 @@ set(V80_RPU_DIRECT_BYTES 8192)
 # PL packet mover in the R5 provider: CIPS S_AXI_LPD lets the provider write received packets
 # into, and read transmit packets from, R5_0 TCM or OCM.
 set(EN_V80_R5_PROVIDER_MOVER 0 CACHE STRING "Enable the R5 provider packet mover into R5 TCM and OCM")
+# With the mover: each pushed request's RX descriptor carries a nonzero-beat summary
+# (provider feature bit 3), so firmware can check zero regions without reading them.
+set(EN_V80_R5_PROVIDER_MOVER_SUMMARY 0 CACHE STRING "Write the nonzero-beat summary of each pushed request into the mover's RX descriptor")
 
 # Clock uncertainty for HLS synthesis; default 27% since HLS estimates can be different from the actual PnR
 # Therefore, HLS synthesis should always be performed conservatively, with a higher clock uncertainty
@@ -1097,6 +1100,12 @@ macro(validation_checks_hw)
 
     if(NOT EN_V80_R5_PROVIDER_MOVER MATCHES "^[01]$")
         message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER must be 0 or 1")
+    endif()
+    if(NOT EN_V80_R5_PROVIDER_MOVER_SUMMARY MATCHES "^[01]$")
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_SUMMARY must be 0 or 1")
+    endif()
+    if(EN_V80_R5_PROVIDER_MOVER_SUMMARY AND NOT EN_V80_R5_PROVIDER_MOVER)
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_SUMMARY requires EN_V80_R5_PROVIDER_MOVER=1")
     endif()
     if(EN_V80_R5_PROVIDER_MOVER)
         if(NOT EN_V80_R5_PROVIDER OR NOT FDEV_NAME STREQUAL "v80")

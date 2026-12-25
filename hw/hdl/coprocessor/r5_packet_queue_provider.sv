@@ -15,6 +15,9 @@ module r5_packet_queue_provider #(
     // targets must lie inside one of the two windows.
     parameter integer MOVER_ENABLE = 0,
     parameter integer MOVER_DATA_BITS = 128,
+    // With the mover: the RX descriptor carries the request's nonzero-beat summary
+    // (feature bit 3; r5_provider_mover.sv RX_SUMMARY).
+    parameter integer MOVER_RX_SUMMARY = 0,
     parameter logic [31:0] MOVER_WINDOW0_BASE = 32'hffe0_0000,
     parameter logic [31:0] MOVER_WINDOW0_BYTES = 32'h0004_0000,
     parameter logic [31:0] MOVER_WINDOW1_BASE = 32'hfffc_0000,
@@ -1173,7 +1176,8 @@ module r5_packet_queue_provider #(
                     REG_TX_TOKEN: value = tx_stage_token;
                     REG_TX_BEATS: value = tx_stage_beats;
                     REG_TX_REJECTED: value = tx_rejected;
-                    REG_PROVIDER_FEATURES: value = 32'h8000_0003 | (MOVER_ENABLE != 0 ? 32'h4 : 32'h0);
+                    REG_PROVIDER_FEATURES: value = 32'h8000_0003 | (MOVER_ENABLE != 0 ? 32'h4 : 32'h0) |
+                                                   (MOVER_ENABLE != 0 && MOVER_RX_SUMMARY != 0 ? 32'h8 : 32'h0);
                     REG_TX_DEFAULTS: begin
                         value = 32'd0;
                         value[8] = tx_stage_defaults;
@@ -1929,7 +1933,8 @@ module r5_packet_queue_provider #(
                 .DATA_BITS(MOVER_DATA_BITS),
                 .BEAT_BITS(BEAT_BITS),
                 .ENTRY_BYTES(PACKET_MEMORY_BYTES),
-                .STREAM_ID_BITS(STREAM_ID_BITS)
+                .STREAM_ID_BITS(STREAM_ID_BITS),
+                .RX_SUMMARY(MOVER_RX_SUMMARY)
             ) inst_mover (
                 .aclk(aclk), .aresetn(aresetn), .epoch(transport_epoch),
                 .rx_arm(mover_rx_arm_success), .rx_arm_address(mover_rx_address),

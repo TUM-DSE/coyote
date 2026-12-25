@@ -110,6 +110,14 @@ features. Bit 31 marks the word as a feature word; an older provider returns
 
 * Bit 2, packet mover (``EN_V80_R5_PROVIDER_MOVER=1``, see below).
 
+* Bit 3, request summary (``EN_V80_R5_PROVIDER_MOVER_SUMMARY=1``, with the mover):
+  word 3 of each receive descriptor (offset 12) is the pushed request's nonzero-beat
+  summary. Bit *b* (*b* < 32) is set exactly when a byte of beat *b* below the
+  packet length is nonzero, computed from the same packet-memory bytes the push
+  writes. Firmware may treat a clear bit as "these 64 bytes in the buffer are zero"
+  instead of reading them; beats at or past 32 are not summarized (their bits are
+  zero) and must be read. Without the option the word is zero.
+
 Base-protocol firmware does not read or write these registers and behaves as
 before.
 

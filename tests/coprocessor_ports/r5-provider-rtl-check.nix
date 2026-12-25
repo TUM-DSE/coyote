@@ -26,14 +26,17 @@ pkgs.runCommand "coyote-r5-provider-rtl-sim" {
   ./c2h-obj/sim | tee c2h-sim.log
   grep -Fx 'r5_provider_c2h_tb: PASS' c2h-sim.log
 
-  for bits in 128 64; do
-    verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
-      --top-module r5_provider_mover_tb -GMOVER_BITS=$bits -Mdir mover-$bits-obj -o sim \
-      ${coyoteRoot}/hw/hdl/coprocessor/r5_provider_mover.sv \
-      ${coyoteRoot}/hw/hdl/coprocessor/r5_packet_queue_provider.sv \
-      ${coyoteRoot}/hw/tests/r5_provider_mover_tb.sv > mover-$bits-verilator.log 2>&1
-    ./mover-$bits-obj/sim | tee mover-$bits-sim.log
-    grep -Fx 'r5_provider_mover_tb: PASS' mover-$bits-sim.log
+  for summary in 0 1; do
+    for bits in 128 64; do
+      verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
+        --top-module r5_provider_mover_tb -GMOVER_BITS=$bits -GRX_SUMMARY=$summary \
+        -Mdir mover-$bits-$summary-obj -o sim \
+        ${coyoteRoot}/hw/hdl/coprocessor/r5_provider_mover.sv \
+        ${coyoteRoot}/hw/hdl/coprocessor/r5_packet_queue_provider.sv \
+        ${coyoteRoot}/hw/tests/r5_provider_mover_tb.sv > mover-$bits-$summary-verilator.log 2>&1
+      ./mover-$bits-$summary-obj/sim | tee mover-$bits-$summary-sim.log
+      grep -Fx 'r5_provider_mover_tb: PASS' mover-$bits-$summary-sim.log
+    done
   done
 
   python3 ${coyoteRoot}/tests/coprocessor_ports/r5_packet_validity_structure_test.py
