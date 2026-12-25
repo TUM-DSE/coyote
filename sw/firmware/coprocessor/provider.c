@@ -47,8 +47,7 @@ struct cyt_provider_mover_timing {
     uint32_t reserved;
     uint64_t pull_sum;
 };
-__attribute__((used)) volatile struct cyt_provider_mover_timing cyt_provider_mover_timing = {
-    .magic = UINT32_C(0x4d564552)};
+__attribute__((used)) volatile struct cyt_provider_mover_timing cyt_provider_mover_timing;
 
 static inline uint32_t timing_cycles(void) {
     uint32_t value;
@@ -64,6 +63,7 @@ static inline void timing_pause(void) {
 
 static void timing_record(uint32_t start, bool pull) {
     const uint32_t cycles = timing_cycles() - start;
+    cyt_provider_mover_timing.magic = UINT32_C(0x4d564552);
     if (pull) {
         cyt_provider_mover_timing.pulls += 1u;
         cyt_provider_mover_timing.pull_last = cycles;
