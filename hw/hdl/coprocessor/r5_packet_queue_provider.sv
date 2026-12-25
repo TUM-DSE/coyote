@@ -18,7 +18,10 @@ module r5_packet_queue_provider #(
     parameter logic [31:0] MOVER_WINDOW0_BASE = 32'hffe0_0000,
     parameter logic [31:0] MOVER_WINDOW0_BYTES = 32'h0004_0000,
     parameter logic [31:0] MOVER_WINDOW1_BASE = 32'hfffc_0000,
-    parameter logic [31:0] MOVER_WINDOW1_BYTES = 32'h0004_0000
+    parameter logic [31:0] MOVER_WINDOW1_BYTES = 32'h0004_0000,
+    // Host posted request window (r5_request_window) feeds the request stream. Only the
+    // feature bit changes: the window is instantiated by the parent.
+    parameter integer REQUEST_WINDOW = 0
 ) (
     input  logic aclk,
     input  logic aresetn,
@@ -1173,7 +1176,8 @@ module r5_packet_queue_provider #(
                     REG_TX_TOKEN: value = tx_stage_token;
                     REG_TX_BEATS: value = tx_stage_beats;
                     REG_TX_REJECTED: value = tx_rejected;
-                    REG_PROVIDER_FEATURES: value = 32'h8000_0003 | (MOVER_ENABLE != 0 ? 32'h4 : 32'h0);
+                    REG_PROVIDER_FEATURES: value = 32'h8000_0003 | (MOVER_ENABLE != 0 ? 32'h4 : 32'h0) |
+                                             (REQUEST_WINDOW != 0 ? 32'h8 : 32'h0);
                     REG_TX_DEFAULTS: begin
                         value = 32'd0;
                         value[8] = tx_stage_defaults;
