@@ -410,6 +410,8 @@ extern bool en_hmm;
 #define MMAP_CNFG 0x1
 #define MMAP_CNFG_AVX 0x2
 #define MMAP_CTRL 0x3
+// Write-combining view of the same user CSR region as MMAP_CTRL (posted writes).
+#define MMAP_CTRL_WC 0x5
 // AMC (AVED management controller) shared-memory window. Maps the V80's DDR4
 // aperture in BAR_SHELL_CONFIG (BAR4) so a host app can reach the AMC's GCQ
 // mailbox ring + partition table while the driver stays loaded (i.e. use the

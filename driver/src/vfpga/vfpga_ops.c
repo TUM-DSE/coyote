@@ -656,10 +656,11 @@ int vfpga_dev_mmap(struct file *file, struct vm_area_struct *vma) {
     struct vfpga_dev *device = (struct vfpga_dev *) file->private_data;
     BUG_ON(!device);
 
-    vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
+    vma->vm_page_prot = vma->vm_pgoff == MMAP_CTRL_WC ?
+        pgprot_writecombine(vma->vm_page_prot) : pgprot_noncached(vma->vm_page_prot);
 
     // Memory map user registers (CSR) in vFPGAs; the ones parsed from axi_ctrl interface in the vFPGA
-    if (vma->vm_pgoff == MMAP_CTRL) {
+    if (vma->vm_pgoff == MMAP_CTRL || vma->vm_pgoff == MMAP_CTRL_WC) {
         dbg_info(
             "fpga dev. %d, memory mapping user ctrl region at %llx of size %x\n",
             device->id, device->vfpga_cnfg_phys_addr + VFPGA_CTRL_USER_OFFS, VFPGA_CTRL_USER_SIZE
