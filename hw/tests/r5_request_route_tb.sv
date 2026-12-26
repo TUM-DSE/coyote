@@ -31,11 +31,15 @@
 // request stream. The two share the queue input packet by packet: a window packet holds
 // the DMA stream, and a window doorbell waits for an open DMA packet to end. The mover
 // pushes each packet into R5 TCM, where it must match the bytes sent.
-module r5_request_route_tb;
+module r5_request_route_tb #(
+    parameter integer SHORT_PULL = 0
+);
     localparam logic [31:0] TCM = 32'hffe0_0000;
     localparam logic [31:0] RX_BUFFER = 32'hffe2_1000;
     localparam logic [31:0] RX_DESCRIPTOR = 32'hffe2_0f00;
     localparam logic [31:0] DOORBELL = 32'h0000_0400;
+    localparam logic [31:0] TX_BUFFER = 32'hffe2_8000;
+    localparam logic [31:0] TX_COMPLETION = 32'hffe2_0f80;
     localparam integer D9_BYTES = 808;
     localparam integer D3_BYTES = 112;
     localparam logic [1:0] RESP_OKAY = 2'b00;
@@ -146,6 +150,7 @@ module r5_request_route_tb;
         .MMIO_TIMEOUT_CYCLES(32),
         .MOVER_ENABLE(1),
         .MOVER_DATA_BITS(128),
+        .MOVER_SHORT_PULL(SHORT_PULL),
         .REQUEST_WINDOW(1),
         .REQUEST_WINDOW_HOST_BITS(512)
     ) dut (
@@ -544,6 +549,112 @@ module r5_request_route_tb;
         end
     endtask
 
+    // ---------------------------------------------------------------- short pull
+    // Response beats, and DMA beats accepted while a pull is open.
+    logic [511:0] wire_data [0:15];
+    logic [63:0] wire_keep [0:15];
+    logic [5:0] wire_id [0:15];
+    logic wire_last [0:15];
+    logic pull_open = 1'b0;
+    integer dma_in_pull = 0;
+
+    always @(posedge clk) begin
+        if (resetn && pull_open && request_tvalid && request_tready) dma_in_pull <= dma_in_pull + 1;
+    end
+
+    task automatic capture_response(input integer beats);
+        integer received, timeout;
+        begin
+            received = 0;
+            timeout = 0;
+            while (received < beats && timeout < 20000) begin
+                @(posedge clk);
+                if (response_tvalid && response_tready) begin
+                    wire_data[received] = response_tdata;
+                    wire_keep[received] = response_tkeep;
+                    wire_id[received] = response_tid;
+                    wire_last[received] = response_tlast;
+                    received = received + 1;
+                end
+                timeout = timeout + 1;
+            end
+            assert(received == beats) else $fatal(1, "response capture: %0d of %0d beats", received, beats);
+        end
+    endtask
+
+    function automatic logic [31:0] tcm_word(input logic [31:0] address);
+        tcm_word = {tcm[address-TCM+3], tcm[address-TCM+2], tcm[address-TCM+1], tcm[address-TCM]};
+    endfunction
+
+    // The window request is answered by the R5 from its own bytes (xor 3c for the first
+    // 150 bytes). The pull sends 3 of 13 beats; the rest of the response is zero on the
+    // wire even though TCM holds junk there. A 112 B DMA request is accepted during the pull.
+    task automatic check_window_short_pull;
+        integer b, lane, i, dma_start, dma_during;
+        logic [31:0] pull_token;
+        logic [31:0] completion;
+        logic [511:0] expected;
+        begin
+            clear_token();
+            fill_sentinel(D9_BYTES);
+            arm_push();
+            send_window_packet(31, D9_BYTES, 6'd9);
+            wait_token(token);
+            check_landed(31, D9_BYTES);
+            check_sentinel(D9_BYTES);
+
+            for (i = 0; i < 192; i++)
+                tcm[TX_BUFFER-TCM+i] = i < 150 ? pkt_byte(31, i) ^ 8'h3c : 8'h00;
+            for (i = 192; i < D9_BYTES + 64; i++) tcm[TX_BUFFER-TCM+i] = 8'hee;
+            for (i = 0; i < 4; i++) tcm[TX_COMPLETION-TCM+i] = 8'd0;
+            axil_write(16'h01d0, TX_BUFFER);
+            axil_write(16'h01d4, TX_COMPLETION);
+            axil_read(16'h0144, pull_token);
+
+            dma_start = dma_in_pull;
+            pull_open = 1'b1;
+            fork
+                begin
+                    axil_write(16'h01d8, {8'd3, 8'd21, 16'(D9_BYTES)});
+                    capture_response(13);
+                end
+                begin
+                    wait_cycles(4);
+                    send_dma_beats(12, D3_BYTES, 6'd6, 0, 2);
+                end
+            join
+            pull_open = 1'b0;
+            dma_during = dma_in_pull - dma_start;
+            index = 0;
+            while (tcm_word(TX_COMPLETION) == 0 && index < 2000) begin
+                @(posedge clk);
+                index = index + 1;
+            end
+            completion = tcm_word(TX_COMPLETION);
+            assert(completion == (32'h8000_0000 | (32'(pull_token[15:0]) << 8)))
+                else $fatal(1, "short pull completion %h", completion);
+
+            for (b = 0; b < 13; b++) begin
+                for (lane = 0; lane < 64; lane++)
+                    expected[lane*8 +: 8] = b < 3 ? tcm[TX_BUFFER-TCM+b*64+lane] : 8'd0;
+                assert(wire_data[b] == expected && wire_id[b] == 6'd21 && wire_last[b] == (b == 12) &&
+                       wire_keep[b] == (b == 12 ? (64'd1 << 40) - 64'd1 : ~64'd0))
+                    else $fatal(1, "window short pull: beat %0d differs", b);
+            end
+            assert(dma_during > 0) else $fatal(1, "no DMA beat was accepted during the pull");
+
+            // The DMA request that arrived during the pull lands byte-exact.
+            clear_token();
+            fill_sentinel(D3_BYTES);
+            arm_push();
+            wait_token(token);
+            check_landed(12, D3_BYTES);
+            check_sentinel(D3_BYTES);
+            $display("window request answered via short pull (3 of 13 beats), %0d DMA beats accepted during the pull: byte-exact",
+                     dma_during);
+        end
+    endtask
+
     // ---------------------------------------------------------------- tests
     logic [31:0] token;
     logic window_done;
@@ -631,7 +742,8 @@ module r5_request_route_tb;
         wait_cycles(3);
 
         axil_read(16'h0158, value);
-        assert(value == 32'h8000_0017) else $fatal(1, "feature word %h", value);
+        assert(value == (32'h8000_0017 | (SHORT_PULL != 0 ? 32'h20 : 32'h0)))
+            else $fatal(1, "feature word %h", value);
         axil_write(16'h0040, 32'd1);
         axil_write(16'h0044, 32'd1);
         for (index = 0; index < 8; index = index + 1)
@@ -739,6 +851,8 @@ module r5_request_route_tb;
         for (k = 0; k < 4; k++)
             assert(seen[k] == 1) else $fatal(1, "packet %0d landed %0d times", k, seen[k]);
         $display("DMA and window packets interleaved: each landed once, byte-exact");
+
+        if (SHORT_PULL != 0) check_window_short_pull;
 
         wait_cycles(10);
         assert(idle) else $fatal(1, "provider not idle at the end");

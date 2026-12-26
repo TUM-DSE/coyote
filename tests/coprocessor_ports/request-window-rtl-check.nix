@@ -31,16 +31,19 @@ pkgs.runCommand "coyote-r5-request-window-rtl-sim" {
   ./axi-obj/sim | tee axi-sim.log
   grep -Fx 'r5_request_window_axi_tb: PASS' axi-sim.log
   # AXI leg into the window, the packet queue and the provider, with DMA requests
-  # on the request stream at the same time.
-  verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
-    --top-module r5_request_route_tb -Mdir route-obj -o sim \
-    ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window_axi.sv \
-    ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window.sv \
-    ${coyoteRoot}/hw/hdl/coprocessor/r5_packet_queue_provider.sv \
-    ${coyoteRoot}/hw/hdl/coprocessor/r5_provider_mover.sv \
-    ${coyoteRoot}/hw/tests/r5_request_route_tb.sv > route-verilator.log 2>&1
-  ./route-obj/sim | tee route-sim.log
-  grep -Fx 'r5_request_route_tb: PASS' route-sim.log
+  # on the request stream at the same time. SHORT_PULL=1 adds the window request
+  # answered via short pull (provider feature bit 5), with DMA beats during the pull.
+  for short_pull in 0 1; do
+    verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
+      --top-module r5_request_route_tb -GSHORT_PULL=$short_pull -Mdir route-$short_pull-obj -o sim \
+      ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window_axi.sv \
+      ${coyoteRoot}/hw/hdl/coprocessor/r5_request_window.sv \
+      ${coyoteRoot}/hw/hdl/coprocessor/r5_packet_queue_provider.sv \
+      ${coyoteRoot}/hw/hdl/coprocessor/r5_provider_mover.sv \
+      ${coyoteRoot}/hw/tests/r5_request_route_tb.sv > route-$short_pull-verilator.log 2>&1
+    ./route-$short_pull-obj/sim | tee route-$short_pull-sim.log
+    grep -Fx 'r5_request_route_tb: PASS' route-$short_pull-sim.log
+  done
 
   # Host helper: sendRequestWindow against a plain buffer, generic and AVX-512 builds. The two
   # warnings it disables come from existing sw/include/coyote/cDefs.hpp code.
