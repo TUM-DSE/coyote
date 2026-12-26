@@ -2153,6 +2153,22 @@ module design_dynamic_top #(
         .coprocessor_{{j}}_mmio_wvalid(axi_coprocessor_mmio[{{i}}*N_COPROCESSOR_PORTS+{{j}}].wvalid),
         .coprocessor_{{j}}_status(coprocessor_status[{{i}}*N_COPROCESSOR_PORTS+{{j}}]),
     {% endfor %}
+{% if cnfg.en_v80_r5_provider and i == 0 %}
+        // READOUT RECORD STREAM: region 0's application to the R5 provider mover
+        .coprocessor_record_valid(r5_record_valid),
+        .coprocessor_record_data(r5_record_data),
+        .coprocessor_record_address(r5_record_address),
+        .coprocessor_record_ready(r5_record_pop),
+        .coprocessor_record_event(r5_record_event),
+        .coprocessor_record_event_result(r5_record_event_result),
+{% else %}
+        .coprocessor_record_valid(),
+        .coprocessor_record_data(),
+        .coprocessor_record_address(),
+        .coprocessor_record_ready(1'b0),
+        .coprocessor_record_event(1'b0),
+        .coprocessor_record_event_result(8'd0),
+{% endif %}
 {% endif %}
 {% if cnfg.en_mem %}
         // CARD STREAMS

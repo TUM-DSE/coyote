@@ -66,6 +66,15 @@ module design_user_logic_c{{ c_cnfg }}_{{ c_reg }} (
     AXI4SR.m                    axis_coprocessor_send [N_COPROCESSOR_PORTS],
     AXI4L.s                     s_axi_coprocessor_mmio [N_COPROCESSOR_PORTS],
     input coprocessor_port_status_t coprocessor_status [N_COPROCESSOR_PORTS],
+    // READOUT RECORD STREAM of co-processor port 0 to the R5 provider mover: the application drives
+    // valid, data and address, and takes ready and event back. An application without a record
+    // stream drives valid low.
+    output logic                coprocessor_record_valid,
+    output logic [255:0]        coprocessor_record_data,
+    output logic [31:0]         coprocessor_record_address,
+    input  logic                coprocessor_record_ready,
+    input  logic                coprocessor_record_event,
+    input  logic [7:0]          coprocessor_record_event_result,
 
 {% endif %}
 {% if cnfg.en_mem %}

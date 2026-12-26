@@ -98,6 +98,13 @@ module design_user_wrapper_{{ c_reg }} (
 {% endif %}
 
 {% if cnfg.n_coprocessor_ports > 0 %}
+    // READOUT RECORD STREAM of co-processor port 0 (application to the R5 provider mover)
+    (* io_buffer_type = "none" *) output logic coprocessor_record_valid,
+    (* io_buffer_type = "none" *) output logic[255:0] coprocessor_record_data,
+    (* io_buffer_type = "none" *) output logic[31:0] coprocessor_record_address,
+    (* io_buffer_type = "none" *) input  logic coprocessor_record_ready,
+    (* io_buffer_type = "none" *) input  logic coprocessor_record_event,
+    (* io_buffer_type = "none" *) input  logic[7:0] coprocessor_record_event_result,
     {% for i in range(0, cnfg.n_coprocessor_ports) %}
     // LOGICAL CO-PROCESSOR PORT {{i}}: provider to application stream
     (* io_buffer_type = "none" *) input  logic[COPROCESSOR_STREAM_DATA_BITS-1:0] coprocessor_{{i}}_recv_tdata,
@@ -1434,6 +1441,12 @@ module design_user_wrapper_{{ c_reg }} (
         .axis_coprocessor_send(axis_coprocessor_send),
         .s_axi_coprocessor_mmio(s_axi_coprocessor_mmio),
         .coprocessor_status(coprocessor_status),
+        .coprocessor_record_valid(coprocessor_record_valid),
+        .coprocessor_record_data(coprocessor_record_data),
+        .coprocessor_record_address(coprocessor_record_address),
+        .coprocessor_record_ready(coprocessor_record_ready),
+        .coprocessor_record_event(coprocessor_record_event),
+        .coprocessor_record_event_result(coprocessor_record_event_result),
     {% endif %}
     {% if cnfg.en_mem %}
         .axis_card_recv(axis_card_recv_int),
