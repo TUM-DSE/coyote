@@ -3,6 +3,9 @@
 Opt-in alternative to the host DMA request path for small requests on the R5 provider packet mover.
 Branch `feat/r5-provider-request-window`, based on `feat/r5-provider-pl-mover` (9ae59e8a).
 
+Combined stack: `feat/r5-provider-transport-stack` merges the short pull (c00383d3, `EN_V80_R5_PROVIDER_MOVER_SHORT_PULL`,
+feature bit 5) into the request route. Each option works alone and both work together; see Feature bits and Simulation.
+
 ## Scope of this change
 
 Branch `feat/r5-provider-wide-request-route-shell`, based on `feat/r5-provider-request-window` (b096a377).
@@ -43,9 +46,11 @@ Not in this repository (see Remaining): the QShell flake/coprocessor shell setti
 | 2 | `MOVER` (`EN_V80_R5_PROVIDER_MOVER`) | feat/r5-provider-pl-mover and later |
 | 3 | `MOVER_RX_SUMMARY` (`EN_V80_R5_PROVIDER_MOVER_SUMMARY`, f51d2dc2) | r5-mover-request-summary, r5-provider-mover-summary-fw, r5-provider-pl-mover-summary |
 | 4 | `REQUEST_WINDOW` (this change) | feat/r5-provider-wide-request-route-shell; set only when the shell routes the window |
+| 5 | `MOVER_SHORT_PULL` (`EN_V80_R5_PROVIDER_MOVER_SHORT_PULL`, c00383d3) | set only with `MOVER_ENABLE` and the short pull |
 
 Bit 8 (`TX_DEFAULTS_ENABLE`) lives in `REG_TX_DEFAULTS`, not in the features word. The window took bit 4 because
-bit 3 is the summary feature.
+bit 3 is the summary feature. The short pull is bit 5, so both are set in the combined stack (`0x8000_0037` with the
+mover and the route; `0x8000_0027` with the mover and the short pull alone).
 
 ## Address map
 
@@ -180,7 +185,10 @@ zero padding and the doorbell word for 808, 112, 64 and 1024 B, and the refusal 
   Cases: the AXI 808 B packet (a read on the leg answers DECERR); a DMA 112 B packet with the window idle; a window
   doorbell held while a DMA packet is open (it waits, then both land in order); two DMA packets with no idle cycle,
   then a window packet; and DMA and window packets concurrently. A monitor fails if a DMA beat is taken during a
-  window packet. Removing the packet-start gate makes the back-to-back case fail (checked).
+  window packet. Removing the packet-start gate makes the back-to-back case fail (checked). With `SHORT_PULL=1`
+  (`MOVER_SHORT_PULL`, feature bit 5) a last case answers the window request via short pull: the R5 writes a response
+  from the request bytes, the pull reads 3 of 13 beats, and a 112 B DMA request is accepted during the pull. The wire
+  carries zeros past the data, and the DMA packet lands byte-exact. Expecting 4 data beats fails it (checked).
 - `hw/tests/r5_request_route_tb.sv` runs under Verilator 5.048 (`verilator --binary --timing --assert`), outside nix.
 
 Also: `driver-module` and `driver-module-request-route` (Versal kernel module, with and without the route mapping),
@@ -239,10 +247,11 @@ Routed in this tree (option `EN_V80_R5_PROVIDER_REQUEST_ROUTE`, default 0). Not 
 
 ## Remaining (not in this tree)
 
-1. QShell (`flake.nix`, the coprocessor shell): `EN_V80_R5_PROVIDER_MOVER=1` plus `EN_V80_R5_PROVIDER_REQUEST_ROUTE=1`.
-2. micro-blossom bridge (`microblossom_qshell_coyote_bridge.cpp`, `exchange`, around line 606 at aff555a): send the
-   request with `sendRequestWindow` on the window mapped with `mapRequestWindow(fd)`, instead of the `LOCAL_READ`
-   that fetches the 808 B body. Keep the response path unchanged.
+1. QShell (`flake.nix`, the coprocessor shell): `EN_V80_R5_PROVIDER_MOVER=1`, `EN_V80_R5_PROVIDER_MOVER_SHORT_PULL=1` and
+   `EN_V80_R5_PROVIDER_REQUEST_ROUTE=1` for the d9 offloading mover app. The QShell branch is in its own repository.
+2. micro-blossom bridge: `perf/r5-bridge-request-route` (opt-in `MICROBLOSSOM_REQUEST_WINDOW=1`). `exchange` posts requests
+   of up to 1024 B with `sendRequestWindow` on the window mapped at open, and falls back to the `LOCAL_READ` path when the
+   window is off or the request does not fit. Feature bit 4 is read through `cResidentServiceControl` at 0x2158.
 3. Vivado: a build of the route image, the timing of the new leg (see below), and BD validation.
 4. Base-queue race for back-to-back DMA packets with no idle cycle (`REQUEST_WINDOW=0`). Found while testing this
    route; fixing it changes the off path, so it is separate.
@@ -253,6 +262,18 @@ existing `axi_main` crossing (333 MHz `xclk`) is unchanged. The paths that grow 
 `s_axis_request_tready` and `rq_tvalid`, which reaches the DMA stream's ready, across the module boundary. At 250 MHz
 these are the ones to watch. The window's `beats` read mux (16:1, 512 bits) feeds the queue's write data
 register. Mitigation if needed: register `start_req` (one cycle of doorbell latency) and precompute the doorbell mask.
+
+## Timing with the short pull (250 MHz `aclk`, not measured)
+
+The merge adds logic on two `aclk` paths that the route did not have. Neither crosses the 333 MHz boundary.
+
+- The `TX_PULL` doorbell decode in `r5_packet_queue_provider`: the short-pull length test (`beats * 64 >= bytes + 64`,
+  a 32-bit add and compare) is ANDed into the `BAD_LENGTH` condition that feeds `write_result`.
+- `tx_pull_data_bytes` (a 13-bit compare and a mux from the held doorbell word) feeds the mover's `tx_pull_bytes`.
+
+Both start from the held doorbell register, so they are one or two LUT levels deeper than the base decode. The
+window's doorbell path is unchanged by the merge. If the 250 MHz run fails on these, register the data-beat count in
+the cycle after the doorbell is held and let the length test use that register.
 
 ## Next actions
 
