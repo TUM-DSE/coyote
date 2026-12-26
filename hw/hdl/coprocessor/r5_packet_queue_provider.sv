@@ -1962,6 +1962,8 @@ module r5_packet_queue_provider #(
                 .tx_write_bytes(mover_tx_write_bytes), .tx_write_data(mover_tx_write_data),
                 .tx_commit(mover_tx_commit),
                 .tx_event(mover_tx_event), .tx_event_result(mover_tx_event_result),
+                .rec_valid(1'b0), .rec_address(32'd0), .rec_data(256'd0),
+                .rec_pop(), .rec_event(), .rec_event_result(),
                 .m_axi_awaddr(m_axi_mover_awaddr), .m_axi_awlen(m_axi_mover_awlen),
                 .m_axi_awsize(m_axi_mover_awsize), .m_axi_awburst(m_axi_mover_awburst),
                 .m_axi_awcache(m_axi_mover_awcache), .m_axi_awprot(m_axi_mover_awprot),

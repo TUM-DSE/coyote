@@ -36,6 +36,16 @@ pkgs.runCommand "coyote-r5-provider-rtl-sim" {
     grep -Fx 'r5_provider_mover_tb: PASS' mover-$bits-sim.log
   done
 
+  for cfg in "128 1" "64 1" "128 0"; do
+    set -- $cfg
+    verilator --binary --timing --assert -Wno-fatal -Wno-UNOPTFLAT -Wno-PINCONNECTEMPTY \
+      --top-module r5_readout_record_tb -GDATA_BITS=$1 -GENABLED=$2 -Mdir record-$1-$2-obj -o sim \
+      ${coyoteRoot}/hw/hdl/coprocessor/r5_provider_mover.sv \
+      ${coyoteRoot}/hw/tests/r5_readout_record_tb.sv > record-$1-$2-verilator.log 2>&1
+    ./record-$1-$2-obj/sim | tee record-$1-$2-sim.log
+    grep -Fx 'r5_readout_record_tb: PASS' record-$1-$2-sim.log
+  done
+
   python3 ${coyoteRoot}/tests/coprocessor_ports/r5_packet_validity_structure_test.py
   touch "$out"
 ''

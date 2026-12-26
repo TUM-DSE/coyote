@@ -45,13 +45,19 @@
  *
  * One job runs at a time and a pending pull starts before a push. A job whose
  * epoch changed drains its bursts without publishing (no token, pop or commit).
+ * Record write (READOUT_RECORD != 0): a 32-byte record from the record stream is written to
+ * rec_address as one burst, through the same AW, W and B logic. It starts only from idle, after a
+ * pending pull and a push. The head record is popped when its B response has been accepted, the
+ * event carries the response result. A record is not restarted by a queued doorbell.
+ *
  * Addresses are aligned to the bus width; the provider checks the ranges.
  */
 module r5_provider_mover #(
     parameter integer DATA_BITS = 128,
     parameter integer BEAT_BITS = 6,
     parameter integer ENTRY_BYTES = 73,
-    parameter integer STREAM_ID_BITS = 6
+    parameter integer STREAM_ID_BITS = 6,
+    parameter integer READOUT_RECORD = 0
 ) (
     input  logic aclk,
     input  logic aresetn,
@@ -94,6 +100,13 @@ module r5_provider_mover #(
     output logic        tx_event,
     output logic [7:0]  tx_event_result,
 
+    input  logic        rec_valid,
+    input  logic [31:0] rec_address,
+    input  logic [255:0] rec_data,
+    output logic        rec_pop,
+    output logic        rec_event,
+    output logic [7:0]  rec_event_result,
+
     output logic [31:0]          m_axi_awaddr,
     output logic [7:0]           m_axi_awlen,
     output logic [2:0]           m_axi_awsize,
@@ -133,6 +146,8 @@ module r5_provider_mover #(
     localparam integer ID_LSB = 576;
     localparam integer LAST_BIT = ID_LSB + STREAM_ID_BITS;
     localparam integer JOB_BITS = 10;
+    localparam integer REC_BITS = 256;
+    localparam integer REC_BEATS = REC_BITS / DATA_BITS;
     // Descriptor image: token, info, generation, zero, then one attribute byte per beat.
     localparam integer DESCRIPTOR_BYTES = 80;
 
@@ -143,7 +158,7 @@ module r5_provider_mover #(
 
     typedef enum logic [3:0] {
         S_IDLE, S_RX_DATA, S_RX_BODY, S_RX_TOKEN, S_TX_READ, S_TX_FILL, S_TX_SETTLE, S_TX_COMMIT,
-        S_TX_DONE
+        S_TX_DONE, S_REC_WRITE
     } state_t;
 
     state_t state;
@@ -171,6 +186,7 @@ module r5_provider_mover #(
     logic [1:0]  job_error;
     logic [6:0]  attribute [0:63];
     logic [31:0] completion_word;
+    logic [REC_BITS-1:0] rec_q;
 
     // Write job: AW and W proceed independently over the same burst split.
     logic [31:0]         aw_address;
@@ -241,6 +257,7 @@ module r5_provider_mover #(
     logic [6:0]                    tx_final_bytes;
     logic                          start_pull;
     logic                          start_push;
+    logic                          start_record;
 
     always_comb begin : descriptor
         integer beat;
@@ -265,9 +282,10 @@ module r5_provider_mover #(
                     state != S_TX_SETTLE && state != S_TX_COMMIT;
         start_pull = state == S_IDLE && tx_pending && tx_space;
         start_push = state == S_IDLE && !tx_pending && rx_armed && rx_ready;
+        start_record = READOUT_RECORD != 0 && state == S_IDLE && rec_valid && !start_pull && !start_push;
 
         write_state = state == S_RX_DATA || state == S_RX_BODY || state == S_RX_TOKEN ||
-                      state == S_TX_DONE;
+                      state == S_TX_DONE || state == S_REC_WRITE;
         write_done = aw_left == 0 && w_left == 0 && b_outstanding == 0;
 
         m_axi_awaddr = aw_address;
@@ -291,6 +309,11 @@ module r5_provider_mover #(
                 m_axi_wdata = entry_q[w_lane*DATA_BITS +: DATA_BITS];
                 for (integer j = 0; j < BYTES; j = j + 1)
                     m_axi_wstrb[j] = (14'(w_index) * BYTES + j) < 14'(job_bytes);
+            end
+            S_REC_WRITE: begin
+                m_axi_wvalid = w_left != 0;
+                m_axi_wdata = rec_q[w_index*DATA_BITS +: DATA_BITS];
+                m_axi_wstrb = '1;
             end
             S_RX_BODY: begin
                 m_axi_wvalid = w_left != 0;
@@ -374,6 +397,7 @@ module r5_provider_mover #(
         // The pop lands with the return to idle, so the next push sees the next head.
         rx_pop = state == S_RX_TOKEN && write_done && job_error == 2'b00 &&
                  job_epoch == epoch && !job_too_large;
+        rec_pop = READOUT_RECORD != 0 && state == S_REC_WRITE && write_done;
     end
 
     always_ff @(posedge aclk) begin
@@ -389,9 +413,11 @@ module r5_provider_mover #(
             entry_fetched <= 1'b0;
             rx_event <= 1'b0;
             tx_event <= 1'b0;
+            rec_event <= 1'b0;
         end else begin
             rx_event <= 1'b0;
             tx_event <= 1'b0;
+            rec_event <= 1'b0;
 
             if (tx_pull) begin
                 pull_pending <= 1'b1;
@@ -482,6 +508,13 @@ module r5_provider_mover #(
                             w_left <= beats_for(rx_head_bytes);
                             state <= S_RX_DATA;
                         end
+                    end else if (start_record) begin
+                        rec_q <= rec_data;
+                        aw_address <= rec_address;
+                        aw_left <= JOB_BITS'(REC_BEATS);
+                        w_address <= rec_address;
+                        w_left <= JOB_BITS'(REC_BEATS);
+                        state <= S_REC_WRITE;
                     end
                 end
                 S_RX_DATA: if (write_done) begin
@@ -542,6 +575,11 @@ module r5_provider_mover #(
                         w_burst_left <= '0;
                         state <= S_TX_DONE;
                     end
+                end
+                S_REC_WRITE: if (write_done) begin
+                    rec_event <= 1'b1;
+                    rec_event_result <= error_result(job_error);
+                    state <= S_IDLE;
                 end
                 S_TX_DONE: if (write_done) state <= S_IDLE;
                 default: state <= S_IDLE;
