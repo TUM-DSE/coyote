@@ -18,6 +18,7 @@ module r5_packet_queue_provider #(
     // Short pull: TX_PULL[31:24] is the number of 64-byte beats to read (0: all); the
     // mover sends the beats past them as zeros. Feature bit 5.
     parameter integer MOVER_SHORT_PULL = 0,
+    parameter integer MOVER_READOUT_RECORD = 0,
     parameter logic [31:0] MOVER_WINDOW0_BASE = 32'hffe0_0000,
     parameter logic [31:0] MOVER_WINDOW0_BYTES = 32'h0004_0000,
     parameter logic [31:0] MOVER_WINDOW1_BASE = 32'hfffc_0000,
@@ -125,7 +126,16 @@ module r5_packet_queue_provider #(
     input  logic [1:0]                 m_axi_mover_rresp,
     input  logic                       m_axi_mover_rlast,
     input  logic                       m_axi_mover_rvalid,
-    output logic                       m_axi_mover_rready
+    output logic                       m_axi_mover_rready,
+
+    // Record stream of the mover (MOVER_READOUT_RECORD != 0): one 32-byte record is written to
+    // mover_rec_address. The record is popped after its write response.
+    input  logic                       mover_rec_valid,
+    input  logic [31:0]                mover_rec_address,
+    input  logic [255:0]               mover_rec_data,
+    output logic                       mover_rec_pop,
+    output logic                       mover_rec_event,
+    output logic [7:0]                 mover_rec_event_result
 );
 
     localparam integer KEEP_BITS = STREAM_DATA_BITS / 8;
@@ -1936,7 +1946,8 @@ module r5_packet_queue_provider #(
                 .DATA_BITS(MOVER_DATA_BITS),
                 .BEAT_BITS(BEAT_BITS),
                 .ENTRY_BYTES(PACKET_MEMORY_BYTES),
-                .STREAM_ID_BITS(STREAM_ID_BITS)
+                .STREAM_ID_BITS(STREAM_ID_BITS),
+                .READOUT_RECORD(MOVER_READOUT_RECORD)
             ) inst_mover (
                 .aclk(aclk), .aresetn(aresetn), .epoch(transport_epoch),
                 .rx_arm(mover_rx_arm_success), .rx_arm_address(mover_rx_address),
@@ -1962,8 +1973,8 @@ module r5_packet_queue_provider #(
                 .tx_write_bytes(mover_tx_write_bytes), .tx_write_data(mover_tx_write_data),
                 .tx_commit(mover_tx_commit),
                 .tx_event(mover_tx_event), .tx_event_result(mover_tx_event_result),
-                .rec_valid(1'b0), .rec_address(32'd0), .rec_data(256'd0),
-                .rec_pop(), .rec_event(), .rec_event_result(),
+                .rec_valid(mover_rec_valid), .rec_address(mover_rec_address), .rec_data(mover_rec_data),
+                .rec_pop(mover_rec_pop), .rec_event(mover_rec_event), .rec_event_result(mover_rec_event_result),
                 .m_axi_awaddr(m_axi_mover_awaddr), .m_axi_awlen(m_axi_mover_awlen),
                 .m_axi_awsize(m_axi_mover_awsize), .m_axi_awburst(m_axi_mover_awburst),
                 .m_axi_awcache(m_axi_mover_awcache), .m_axi_awprot(m_axi_mover_awprot),

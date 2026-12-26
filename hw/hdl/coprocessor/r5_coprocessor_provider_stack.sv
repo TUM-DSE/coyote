@@ -197,6 +197,8 @@ module r5_coprocessor_provider_stack #(
         .MOVER_SHORT_PULL(MOVER_SHORT_PULL)
     ) inst_backend (
         .aclk(aclk), .aresetn(aresetn),
+        .mover_rec_valid(1'b0), .mover_rec_address(32'd0), .mover_rec_data(256'd0),
+        .mover_rec_pop(), .mover_rec_event(), .mover_rec_event_result(),
         .provider_selected(provider_selected), .provider_quiesce(provider_quiesce),
         .provider_abort(provider_abort), .management_recover(management_recover),
         .active_generation(provider_active_generation),
