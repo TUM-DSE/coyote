@@ -1805,12 +1805,25 @@ module design_dynamic_top #(
     AXI4L #(.AXI4L_ADDR_BITS(COPROCESSOR_MMIO_ADDR_BITS), .AXI4L_DATA_BITS(COPROCESSOR_MMIO_DATA_BITS)) axi_coprocessor_direct [1] ();
 {% endif %}
 
+    // Readout record stream of the application into the R5 provider mover. The application drives
+    // valid, address and data; the mover's pop and event go back to it. An application without a
+    // record stream ties valid off.
+    logic r5_record_valid;
+    logic [31:0] r5_record_address;
+    logic [255:0] r5_record_data;
+    logic r5_record_pop;
+    logic r5_record_event;
+    logic [7:0] r5_record_event_result;
+
     r5_coprocessor_provider_stack #(
         .QUEUE_DEPTH({{ cnfg.v80_r5_provider_depth | default(4, true) }}),
 {% if cnfg.en_v80_r5_provider_mover %}
         .MOVER_ENABLE(1),
 {% if cnfg.en_v80_r5_provider_mover_short_pull %}
         .MOVER_SHORT_PULL(1),
+{% endif %}
+{% if cnfg.en_v80_r5_provider_mover_readout_record %}
+        .MOVER_READOUT_RECORD(1),
 {% endif %}
 {% endif %}
         .MAX_PACKET_BEATS({{ cnfg.v80_r5_provider_max_beats | default(64, true) }})
@@ -1879,7 +1892,10 @@ module design_dynamic_top #(
         .status_bound(r5_status_bound), .status_ready(r5_status_ready),
         .status_fault(r5_status_fault), .status_quiesced(r5_status_quiesced),
         .status_idle(r5_status_idle), .status_state(r5_status_state),
-        .status_endpoint(r5_status_endpoint), .status_generation(r5_status_generation){% if cnfg.en_v80_r5_provider_mover %},
+        .status_endpoint(r5_status_endpoint), .status_generation(r5_status_generation),
+        .mover_record_valid(r5_record_valid), .mover_record_address(r5_record_address),
+        .mover_record_data(r5_record_data), .mover_record_pop(r5_record_pop),
+        .mover_record_event(r5_record_event), .mover_record_event_result(r5_record_event_result){% if cnfg.en_v80_r5_provider_mover %},
         .m_axi_mover_awaddr(m_axi_r5_mover.awaddr),
         .m_axi_mover_awlen(m_axi_r5_mover.awlen),
         .m_axi_mover_awsize(m_axi_r5_mover.awsize),

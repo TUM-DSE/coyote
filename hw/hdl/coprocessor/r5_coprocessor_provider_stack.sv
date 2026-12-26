@@ -5,7 +5,8 @@ module r5_coprocessor_provider_stack #(
     parameter integer MAX_PACKET_BEATS = 64,
     parameter integer MOVER_ENABLE = 0,
     parameter integer MOVER_DATA_BITS = 128,
-    parameter integer MOVER_SHORT_PULL = 0
+    parameter integer MOVER_SHORT_PULL = 0,
+    parameter integer MOVER_READOUT_RECORD = 0
 ) (
     input logic aclk,
     input logic aresetn,
@@ -122,7 +123,16 @@ module r5_coprocessor_provider_stack #(
     input logic [1:0] m_axi_mover_rresp,
     input logic m_axi_mover_rlast,
     input logic m_axi_mover_rvalid,
-    output logic m_axi_mover_rready
+    output logic m_axi_mover_rready,
+
+    // Record stream into the mover (MOVER_READOUT_RECORD != 0). Valid, address and data come from
+    // the application; pop and event go back to it.
+    input logic mover_record_valid,
+    input logic [31:0] mover_record_address,
+    input logic [255:0] mover_record_data,
+    output logic mover_record_pop,
+    output logic mover_record_event,
+    output logic [7:0] mover_record_event_result
 );
     logic provider_available;
     logic provider_healthy;
@@ -194,11 +204,13 @@ module r5_coprocessor_provider_stack #(
         .MAX_PACKET_BEATS(MAX_PACKET_BEATS),
         .MOVER_ENABLE(MOVER_ENABLE),
         .MOVER_DATA_BITS(MOVER_DATA_BITS),
-        .MOVER_SHORT_PULL(MOVER_SHORT_PULL)
+        .MOVER_SHORT_PULL(MOVER_SHORT_PULL),
+        .MOVER_READOUT_RECORD(MOVER_READOUT_RECORD)
     ) inst_backend (
         .aclk(aclk), .aresetn(aresetn),
-        .mover_rec_valid(1'b0), .mover_rec_address(32'd0), .mover_rec_data(256'd0),
-        .mover_rec_pop(), .mover_rec_event(), .mover_rec_event_result(),
+        .mover_rec_valid(mover_record_valid), .mover_rec_address(mover_record_address),
+        .mover_rec_data(mover_record_data), .mover_rec_pop(mover_record_pop),
+        .mover_rec_event(mover_record_event), .mover_rec_event_result(mover_record_event_result),
         .provider_selected(provider_selected), .provider_quiesce(provider_quiesce),
         .provider_abort(provider_abort), .management_recover(management_recover),
         .active_generation(provider_active_generation),

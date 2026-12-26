@@ -339,6 +339,7 @@ set(V80_RPU_DIRECT_BYTES 8192)
 # into, and read transmit packets from, R5_0 TCM or OCM.
 set(EN_V80_R5_PROVIDER_MOVER 0 CACHE STRING "Enable the R5 provider packet mover into R5 TCM and OCM")
 set(EN_V80_R5_PROVIDER_MOVER_SHORT_PULL 0 CACHE STRING "Let the R5 provider mover pull only the start of a response and send zeros for the rest")
+set(EN_V80_R5_PROVIDER_MOVER_READOUT_RECORD 0 CACHE STRING "Let the R5 provider mover write the records of a record stream from the application (a readout record of 32 bytes per request)")
 
 # Clock uncertainty for HLS synthesis; default 27% since HLS estimates can be different from the actual PnR
 # Therefore, HLS synthesis should always be performed conservatively, with a higher clock uncertainty
@@ -1118,6 +1119,12 @@ macro(validation_checks_hw)
     endif()
     if(EN_V80_R5_PROVIDER_MOVER_SHORT_PULL AND NOT EN_V80_R5_PROVIDER_MOVER)
         message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_SHORT_PULL requires EN_V80_R5_PROVIDER_MOVER=1")
+    endif()
+    if(NOT EN_V80_R5_PROVIDER_MOVER_READOUT_RECORD MATCHES "^[01]$")
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_READOUT_RECORD must be 0 or 1")
+    endif()
+    if(EN_V80_R5_PROVIDER_MOVER_READOUT_RECORD AND NOT EN_V80_R5_PROVIDER_MOVER)
+        message(FATAL_ERROR "EN_V80_R5_PROVIDER_MOVER_READOUT_RECORD requires EN_V80_R5_PROVIDER_MOVER=1")
     endif()
 
     if(BUILD_SHELL OR BUILD_STATIC)
