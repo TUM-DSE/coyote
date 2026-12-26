@@ -69,6 +69,16 @@ module shell_ctrl_cc (
 // NOTE: The AXI SmartConnect IP (for Versal devices) doesn't generate/accept the arregion/awregion signals
 // Therefore, these signals are left disconnected when targeting Versal platforms
 // We don't really use them in Coyote, so it's fine (for now...)
+{% if cnfg.en_v80_r5_provider_request_route %}
+// The R5 request window leg is ID-less with no QoS or region sidebands (design_ctrl has none of
+// them; see cr_ctrl.tcl). Its request-side sidebands are tied to zero, so the window sees ID 0.
+assign axi_r5_window.awid     = '0;
+assign axi_r5_window.arid     = '0;
+assign axi_r5_window.awqos    = '0;
+assign axi_r5_window.arqos    = '0;
+assign axi_r5_window.awregion = '0;
+assign axi_r5_window.arregion = '0;
+{% endif %}
 design_ctrl inst_design_ctrl (
     .axi_main_araddr(axi_main.araddr),
     .axi_main_arburst(axi_main.arburst),
@@ -202,33 +212,25 @@ design_ctrl inst_design_ctrl (
     .axi_r5_window_araddr(axi_r5_window.araddr),
     .axi_r5_window_arburst(axi_r5_window.arburst),
     .axi_r5_window_arcache(axi_r5_window.arcache),
-    .axi_r5_window_arid(axi_r5_window.arid),
     .axi_r5_window_arlen(axi_r5_window.arlen),
     .axi_r5_window_arlock(axi_r5_window.arlock),
     .axi_r5_window_arprot(axi_r5_window.arprot),
-    .axi_r5_window_arqos(axi_r5_window.arqos),
     .axi_r5_window_arready(axi_r5_window.arready),
-    .axi_r5_window_arregion(axi_r5_window.arregion),
     .axi_r5_window_arsize(axi_r5_window.arsize),
     .axi_r5_window_arvalid(axi_r5_window.arvalid),
     .axi_r5_window_awaddr(axi_r5_window.awaddr),
     .axi_r5_window_awburst(axi_r5_window.awburst),
     .axi_r5_window_awcache(axi_r5_window.awcache),
-    .axi_r5_window_awid(axi_r5_window.awid),
     .axi_r5_window_awlen(axi_r5_window.awlen),
     .axi_r5_window_awlock(axi_r5_window.awlock),
     .axi_r5_window_awprot(axi_r5_window.awprot),
-    .axi_r5_window_awqos(axi_r5_window.awqos),
     .axi_r5_window_awready(axi_r5_window.awready),
-    .axi_r5_window_awregion(axi_r5_window.awregion),
     .axi_r5_window_awsize(axi_r5_window.awsize),
     .axi_r5_window_awvalid(axi_r5_window.awvalid),
-    .axi_r5_window_bid(axi_r5_window.bid),
     .axi_r5_window_bready(axi_r5_window.bready),
     .axi_r5_window_bresp(axi_r5_window.bresp),
     .axi_r5_window_bvalid(axi_r5_window.bvalid),
     .axi_r5_window_rdata(axi_r5_window.rdata),
-    .axi_r5_window_rid(axi_r5_window.rid),
     .axi_r5_window_rlast(axi_r5_window.rlast),
     .axi_r5_window_rready(axi_r5_window.rready),
     .axi_r5_window_rresp(axi_r5_window.rresp),

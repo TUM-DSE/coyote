@@ -119,13 +119,15 @@ proc cr_bd_design_ctrl { parentCell } {
     CONFIG.NUM_WRITE_THREADS {2} \
   ] $axi_main
 
-  # R5 provider request window (512-bit AXI4, region 0 provider)
+  # R5 provider request window (512-bit AXI4, region 0 provider). Like the other control-plane
+  # masters it carries no ID, QoS or region sidebands: its ID width comes from the control crossbar
+  # MI and is read-only here. ID_WIDTH is therefore not set; setting it made set_property -dict stop
+  # before HAS_QOS and HAS_REGION, which left those sidebands on the port.
   if {$r5_window_route} {
     set axi_r5_window [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 axi_r5_window ]
     set_property -dict [ list \
       CONFIG.ADDR_WIDTH {64} \
       CONFIG.DATA_WIDTH {512} \
-      CONFIG.ID_WIDTH {6} \
       CONFIG.HAS_BRESP {1} \
       CONFIG.HAS_BURST {1} \
       CONFIG.HAS_CACHE {1} \
