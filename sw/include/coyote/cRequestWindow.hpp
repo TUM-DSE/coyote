@@ -35,7 +35,7 @@
 #include <stdexcept>
 #include <sys/mman.h>
 #include "cDefs.hpp"
-#ifdef __AVX512F__
+#if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
 #endif
 
@@ -67,6 +67,20 @@ inline volatile uint8_t *mapRequestWindow(int fd) {
 }
 
 /*
+ * Drains the write-combining buffers: the window's WC stores are weakly ordered, and a doorbell that
+ * reaches the window before its data is refused. A compiler or C++ release fence does not do this on x86.
+ */
+inline void flushRequestWindow() {
+#if defined(__x86_64__) || defined(__i386__)
+    _mm_sfence();
+#elif defined(__aarch64__)
+    asm volatile("dsb st" ::: "memory");
+#else
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
+}
+
+/*
  * Writes one request of `bytes` from `data` into the window at `window`, then rings the doorbell.
  * Returns false (and writes nothing) if the request does not fit the window.
  */
@@ -86,15 +100,12 @@ inline bool sendRequestWindow(volatile uint8_t *window, const void *data, size_t
         std::memcpy(dst, buf, request_window::BEAT_BYTES);
 #endif
     }
-    // Flush the write-combining stores before the doorbell, so the doorbell never passes data.
-#ifdef __AVX512F__
-    _mm_sfence();
-#else
-    std::atomic_thread_fence(std::memory_order_release);
-#endif
-
+    // The data before the doorbell, so the doorbell never passes it; then the doorbell itself, so it is
+    // not held in a write-combining buffer.
+    flushRequestWindow();
     uint32_t doorbell = static_cast<uint32_t>(bytes) | (streamId << 16);
     *reinterpret_cast<volatile uint32_t *>(window + request_window::DOORBELL_OFFSET) = doorbell;
+    flushRequestWindow();
     return true;
 }
 

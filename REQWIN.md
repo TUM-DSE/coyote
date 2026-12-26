@@ -84,12 +84,15 @@ An 808 B request is 13 beats (beat 12 carries 40 valid bytes). A 112 B request i
 
 ## Ordering
 
-1. The host writes the beats as write-combining stores (AVX-512 in `sendRequestWindow`), in any order.
-2. `sfence` flushes the write-combining buffers.
-3. The doorbell write. The window accepts it only if the written beats are exactly the beats the byte count
-   needs (bitmap equality). A doorbell that arrives before all data is refused (SLVERR) and the beats written
-   so far are discarded. The window therefore does not depend on PCIe write order alone: a late beat cannot be
-   pushed as stale data.
+1. The host writes the beats as write-combining stores (AVX-512 in `sendRequestWindow` when built for it), in any
+   order.
+2. `flushRequestWindow` drains the write-combining buffers: `sfence` on x86 (with or without AVX-512), `dsb st` on
+   aarch64. A C++ release fence is not enough on x86: it emits no instruction, so the doorbell could reach the
+   window before the data (seen on rose's AMD EPYC, which has no AVX-512).
+3. The doorbell write, then a second flush so the doorbell is not held in a write-combining buffer. The window
+   accepts the doorbell only if the written beats are exactly the beats the byte count needs (bitmap equality).
+   A doorbell that arrives before all data is refused (SLVERR) and the beats written so far are discarded. The
+   window therefore does not depend on PCIe write order alone: a late beat cannot be pushed as stale data.
 4. The window streams the packet into `s_axis_request` (512-bit beats, `tkeep` from the byte count, `tlast` on
    the final beat, stream ID from the doorbell). The packet queue and the mover then push it into R5 TCM as
    they do for H2C data: same descriptor, same token, same pop.
