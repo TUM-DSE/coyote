@@ -1829,7 +1829,8 @@ module design_dynamic_top #(
     ) inst_r5_window_leg (
         .aclk(aclk), .aresetn(aresetn),
         .s_axi_awid(s_axi_r5_window.awid), .s_axi_awaddr({20'd0, s_axi_r5_window.awaddr[11:0]}),
-        .s_axi_awlen(s_axi_r5_window.awlen), .s_axi_awvalid(s_axi_r5_window.awvalid),
+        .s_axi_awlen(s_axi_r5_window.awlen), .s_axi_awsize(s_axi_r5_window.awsize),
+        .s_axi_awvalid(s_axi_r5_window.awvalid),
         .s_axi_awready(s_axi_r5_window.awready),
         .s_axi_wdata(s_axi_r5_window.wdata), .s_axi_wstrb(s_axi_r5_window.wstrb),
         .s_axi_wvalid(s_axi_r5_window.wvalid), .s_axi_wready(s_axi_r5_window.wready),

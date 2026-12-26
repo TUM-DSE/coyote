@@ -47,6 +47,7 @@ module r5_request_window_axi_tb;
     logic [5:0]  s_axi_awid;
     logic [31:0] s_axi_awaddr;
     logic [7:0]  s_axi_awlen;
+    logic [2:0]  s_axi_awsize;
     logic        s_axi_awvalid;
     logic        s_axi_awready;
     logic [511:0] s_axi_wdata;
@@ -93,7 +94,7 @@ module r5_request_window_axi_tb;
     ) inst_axi (
         .aclk(clk), .aresetn(resetn),
         .s_axi_awid(s_axi_awid), .s_axi_awaddr(s_axi_awaddr), .s_axi_awlen(s_axi_awlen),
-        .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
+        .s_axi_awsize(s_axi_awsize), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb),
         .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
         .s_axi_bid(s_axi_bid), .s_axi_bresp(s_axi_bresp),
@@ -172,16 +173,18 @@ module r5_request_window_axi_tb;
         repeat (count) @(negedge clk);
     endtask
 
-    // One AXI4 write burst of `beats` beats from wbuf[first..], random W gaps.
-    task automatic write_burst(input logic [5:0] id, input logic [31:0] address,
-                               input integer beats, input integer first,
-                               input logic [1:0] expected);
-        integer k, timeout;
+    // One AXI4 write burst of `beats` beats of 2**size bytes, random W gaps. Beat k
+    // carries bytes k * 2**size .. of the lines wbuf[first..] (one line per 64 B).
+    task automatic write_burst_sized(input logic [5:0] id, input logic [31:0] address,
+                                     input integer beats, input integer first, input integer size,
+                                     input logic [1:0] expected);
+        integer k, timeout, offset;
         begin
             @(negedge clk);
             s_axi_awid = id;
             s_axi_awaddr = address;
             s_axi_awlen = 8'(beats - 1);
+            s_axi_awsize = 3'(size);
             s_axi_awvalid = 1'b1;
             timeout = 0;
             do begin
@@ -197,8 +200,9 @@ module r5_request_window_axi_tb;
                 @(negedge clk);
                 s_axi_wvalid = 1'b0;
                 repeat ($urandom % 3) @(negedge clk);
-                s_axi_wdata = wbuf[first + k];
-                s_axi_wstrb = '1;
+                offset = int'(address % 64) + (k << size);
+                s_axi_wdata = wbuf[first + offset / 64];
+                s_axi_wstrb = size == 6 ? '1 : ((64'd1 << (1 << size)) - 64'd1) << (offset % 64);
                 s_axi_wvalid = 1'b1;
                 timeout = 0;
                 do begin
@@ -222,6 +226,12 @@ module r5_request_window_axi_tb;
                 $fatal(1, "burst at %h: response %0d, expected %0d", address, s_axi_bresp, expected);
             @(negedge clk);
         end
+    endtask
+
+    task automatic write_burst(input logic [5:0] id, input logic [31:0] address,
+                               input integer beats, input integer first,
+                               input logic [1:0] expected);
+        write_burst_sized(id, address, beats, first, 6, expected);
     endtask
 
     task automatic doorbell(input integer bytes, input logic [5:0] stream_id,
@@ -281,6 +291,7 @@ module r5_request_window_axi_tb;
         s_axi_awid = '0;
         s_axi_awaddr = '0;
         s_axi_awlen = '0;
+        s_axi_awsize = 3'd6;
         s_axi_awvalid = 1'b0;
         s_axi_wdata = '0;
         s_axi_wstrb = '0;
@@ -349,6 +360,48 @@ module r5_request_window_axi_tb;
         wait_packet(pk);
         check_packet(D9_BYTES, 6'd1, base);
         $display("refused doorbell: SLVERR recorded, rewritten request lands");
+
+        // 5. 808 B with each 64 B line as one burst of four 16 B beats, lines in reverse
+        //    order (a write-combining line split by the PCIe path).
+        fill_request(D9_BYTES);
+        base = rx_n;
+        pk = rx_packets;
+        for (int line = 12; line >= 0; line--)
+            write_burst_sized(6'd8, 32'(line * 64), 4, line, 4, RESP_OKAY);
+        doorbell(D9_BYTES, 6'd2, RESP_OKAY);
+        wait_packet(pk);
+        check_packet(D9_BYTES, 6'd2, base);
+        $display("16 B beats, lines in reverse order: 808 B match");
+
+        // 6. 808 B as one burst of 208 beats of 4 B (a string copy).
+        fill_request(D9_BYTES);
+        base = rx_n;
+        pk = rx_packets;
+        write_burst_sized(6'd9, 32'h0000_0000, 208, 0, 2, RESP_OKAY);
+        doorbell(D9_BYTES, 6'd3, RESP_OKAY);
+        wait_packet(pk);
+        check_packet(D9_BYTES, 6'd3, base);
+        $display("4 B beats in one burst: 808 B match");
+
+        // 7. One 16 B piece missing: the doorbell is refused and the pieces are discarded.
+        fill_request(D9_BYTES);
+        for (int line = 0; line < 13; line++)
+            write_burst_sized(6'd10, 32'(line * 64), line == 7 ? 3 : 4, line, 4, RESP_OKAY);
+        doorbell(D9_BYTES, 6'd4, RESP_SLVERR);
+        assert (error_sticky && error_last_resp == RESP_SLVERR) else $fatal(1, "missing piece not refused");
+        @(negedge clk);
+        error_clear = 1'b1;
+        @(negedge clk);
+        error_clear = 1'b0;
+        // Only the missing piece (the last 16 B of line 7), then the doorbell: refused, since
+        // the other pieces were discarded.
+        write_burst_sized(6'd11, 32'(7 * 64 + 48), 1, 7, 4, RESP_OKAY);
+        doorbell(D9_BYTES, 6'd4, RESP_SLVERR);
+        @(negedge clk);
+        error_clear = 1'b1;
+        @(negedge clk);
+        error_clear = 1'b0;
+        $display("missing 16 B piece: doorbell refused, pieces discarded");
 
         wait_cycles(20);
         $display("r5_request_window_axi_tb: PASS");

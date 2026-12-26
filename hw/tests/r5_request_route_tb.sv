@@ -72,6 +72,7 @@ module r5_request_route_tb #(
     logic [5:0]   s_axi_awid;
     logic [31:0]  s_axi_awaddr;
     logic [7:0]   s_axi_awlen;
+    logic [2:0]   s_axi_awsize;
     logic         s_axi_awvalid;
     logic         s_axi_awready;
     logic [511:0] s_axi_wdata;
@@ -130,7 +131,7 @@ module r5_request_route_tb #(
     ) inst_leg (
         .aclk(clk), .aresetn(resetn),
         .s_axi_awid(s_axi_awid), .s_axi_awaddr(s_axi_awaddr), .s_axi_awlen(s_axi_awlen),
-        .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
+        .s_axi_awsize(s_axi_awsize), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb),
         .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),
         .s_axi_bid(s_axi_bid), .s_axi_bresp(s_axi_bresp),
@@ -486,15 +487,22 @@ module r5_request_route_tb #(
         end
     endtask
 
-    // One AXI4 write burst of `beats` beats from wbuf[first..], with random W gaps.
-    task automatic write_burst(input logic [5:0] id, input logic [31:0] address,
-                               input integer beats, input integer first, input logic [1:0] expected);
-        integer k, timeout;
+    // Bytes per write beat of the window bursts, log2: 6 for full 64 B beats, 4 for a
+    // 64 B line split into 16 B beats (as the PCIe path delivers a write-combining line).
+    integer narrow_size = 6;
+
+    // One AXI4 write burst of `beats` beats of 2**size bytes from wbuf, starting at
+    // `address` (wbuf[first] holds the 64 B line at `address`), with random W gaps.
+    task automatic write_burst_sized(input logic [5:0] id, input logic [31:0] address,
+                                     input integer beats, input integer first, input integer size,
+                                     input logic [1:0] expected);
+        integer k, timeout, offset;
         begin
             @(negedge clk);
             s_axi_awid = id;
             s_axi_awaddr = address;
             s_axi_awlen = 8'(beats - 1);
+            s_axi_awsize = 3'(size);
             s_axi_awvalid = 1'b1;
             timeout = 0;
             do begin
@@ -509,8 +517,9 @@ module r5_request_route_tb #(
                 @(negedge clk);
                 s_axi_wvalid = 1'b0;
                 repeat ($urandom % 3) @(negedge clk);
-                s_axi_wdata = wbuf[first + k];
-                s_axi_wstrb = '1;
+                offset = int'(address % 64) + (k << size);
+                s_axi_wdata = wbuf[first + offset / 64];
+                s_axi_wstrb = size == 6 ? '1 : ((64'd1 << (1 << size)) - 64'd1) << (offset % 64);
                 s_axi_wvalid = 1'b1;
                 timeout = 0;
                 do begin
@@ -535,13 +544,27 @@ module r5_request_route_tb #(
         end
     endtask
 
-    // A window packet: its beats as one burst, then the doorbell (stream ID `id`).
+    task automatic write_burst(input logic [5:0] id, input logic [31:0] address,
+                               input integer beats, input integer first, input logic [1:0] expected);
+        write_burst_sized(id, address, beats, first, 6, expected);
+    endtask
+
+    // A window packet: its beats as one burst (or, with narrow_size < 6, each 64 B line
+    // as one burst of narrow beats, last line first), then the doorbell (stream ID `id`).
     task automatic send_window_packet(input integer seed, input integer bytes, input logic [5:0] id);
-        integer beats;
+        integer beats, line;
         begin
             beats = (bytes + 63) / 64;
             fill_window(seed, bytes);
-            write_burst(6'd1, 32'h0000_0000, beats, 0, RESP_OKAY);
+            if (narrow_size == 6) begin
+                write_burst(6'd1, 32'h0000_0000, beats, 0, RESP_OKAY);
+            end else begin
+                line = beats - 1;
+                while (line >= 0) begin
+                    write_burst_sized(6'd1, 32'(line * 64), 64 >> narrow_size, line, narrow_size, RESP_OKAY);
+                    line = line - 1;
+                end
+            end
             wbuf[0] = '0;
             wbuf[0][12:0] = 13'(bytes);
             wbuf[0][21:16] = id;
@@ -723,6 +746,7 @@ module r5_request_route_tb #(
         s_axi_awid = '0;
         s_axi_awaddr = '0;
         s_axi_awlen = '0;
+        s_axi_awsize = 3'd6;
         s_axi_awvalid = 1'b0;
         s_axi_wdata = '0;
         s_axi_wstrb = '0;
@@ -853,6 +877,37 @@ module r5_request_route_tb #(
         $display("DMA and window packets interleaved: each landed once, byte-exact");
 
         if (SHORT_PULL != 0) check_window_short_pull;
+
+        // The same 808 B packet with each 64 B line as four 16 B beats, lines last first,
+        //    then interleaved with DMA packets in the same form.
+        narrow_size = 4;
+        clear_token();
+        fill_sentinel(D9_BYTES);
+        arm_push();
+        send_window_packet(12, D9_BYTES, 6'd9);
+        wait_token(token);
+        check_landed(12, D9_BYTES);
+        check_sentinel(D9_BYTES);
+        for (k = 0; k < 4; k++) seen[k] = 0;
+        window_done = 1'b0;
+        dma_done = 1'b0;
+        win_seed = 8;
+        win_bytes = D9_BYTES;
+        win_id = 6'd8;
+        -> window_go;
+        -> dma_go;
+        consume_packets(4, 5);
+        index = 0;
+        while (!(window_done && dma_done) && index < 4000) begin
+            @(negedge clk);
+            index = index + 1;
+        end
+        assert(window_done && dma_done) else $fatal(1, "narrow senders did not finish");
+        for (k = 0; k < 4; k++)
+            assert(seen[k] == 1) else $fatal(1, "narrow: packet %0d landed %0d times", k, seen[k]);
+        narrow_size = 6;
+        $display("AXI leg: 808 B as 16 B beats, alone and interleaved with DMA: byte-exact");
+
 
         wait_cycles(10);
         assert(idle) else $fatal(1, "provider not idle at the end");

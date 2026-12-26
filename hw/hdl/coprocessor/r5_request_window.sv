@@ -37,12 +37,15 @@
  *   MAX_BEATS*64             doorbell: [12:0] request bytes, [21:16] stream ID
  *   anything else            DECERR, no state change
  *
- * HOST_DATA_BITS is the width of one host write: 512 for one beat per write, or
- * 64 when the host path splits a beat (the vFPGA control interface is 64-bit
- * AXI4-Lite). A beat is complete when all of its words are written, each word
- * with all of its strobes set. A doorbell is accepted only when the complete
- * words are exactly the words the byte count needs; otherwise it answers SLVERR,
- * discards the written words, and records the error.
+ * HOST_DATA_BITS is the width of the host port: 512, or 64 for a 64-bit AXI4-Lite
+ * path. A write may carry any strobes made of whole 4-byte groups, so a beat can
+ * arrive in pieces in any order (the PCIe path splits a 64 B write-combining line
+ * into 16 B beats, a string copy into 4 B ones). Each beat has a 4-byte written
+ * mask, and a beat is complete when its mask is full. A rewrite overwrites. A
+ * doorbell is accepted only when the complete beats are exactly the beats the byte
+ * count needs and no other beat is touched; otherwise it answers SLVERR, discards
+ * the written data, and records the error. A write with a partial 4-byte group or
+ * no strobe answers SLVERR and changes nothing.
  *
  * A write is accepted only while no request is streaming: the host write stalls
  * until the packet queue has taken every beat, so the buffer is never overwritten
@@ -92,20 +95,21 @@ module r5_request_window #(
 );
     localparam integer WORD_BITS = HOST_DATA_BITS;
     localparam integer WORD_BYTES = WORD_BITS / 8;
+    localparam integer WORD_GROUPS = WORD_BYTES / 4;
     localparam integer WORDS = 512 / WORD_BITS;
     localparam integer WORD_INDEX_BITS = $clog2(WORDS);
     localparam integer WORD_SEL_BITS = WORD_INDEX_BITS > 0 ? WORD_INDEX_BITS : 1;
     localparam integer INDEX_BITS = $clog2(MAX_BEATS);
     localparam integer COUNT_BITS = $clog2(MAX_BEATS + 1);
-    localparam integer WORD_COUNT = MAX_BEATS * WORDS;
+    localparam integer BEAT_GROUPS = 16;
     localparam logic [31:0] DOORBELL = 32'(MAX_BEATS * 64);
-
     localparam logic [1:0] RESP_OKAY = 2'b00;
     localparam logic [1:0] RESP_SLVERR = 2'b10;
     localparam logic [1:0] RESP_DECERR = 2'b11;
 
     logic [511:0] beats [MAX_BEATS];
-    logic [WORD_COUNT-1:0] written;
+    // Written mask, one bit per 4-byte group of each beat.
+    logic [BEAT_GROUPS-1:0] written [MAX_BEATS];
     logic busy;
     logic [COUNT_BITS-1:0] out_count;
     logic [COUNT_BITS-1:0] out_index;
@@ -116,28 +120,43 @@ module r5_request_window #(
     logic [1:0] resp;
     logic [INDEX_BITS-1:0] index;
     logic [WORD_SEL_BITS-1:0] word;
+    logic strobes_ok;
+    logic [WORD_GROUPS-1:0] groups;
     logic [12:0] doorbell_bytes;
-    logic [COUNT_BITS+WORD_INDEX_BITS:0] doorbell_words;
-    logic [WORD_COUNT-1:0] doorbell_mask;
+    logic [COUNT_BITS:0] doorbell_beats;
     logic doorbell_ok;
     logic [6:0] last_rem;
     logic [63:0] last_keep;
 
     assign index = s_axi_awaddr[6 +: INDEX_BITS];
     assign word = WORD_SEL_BITS'(s_axi_awaddr[5:0] / WORD_BYTES);
-    assign doorbell_bytes = s_axi_wdata[12:0];
-    // Words the byte count needs: beats times words per beat (a power of two).
-    assign doorbell_words = (COUNT_BITS + WORD_INDEX_BITS + 1)'((doorbell_bytes + 13'd63) >> 6) << WORD_INDEX_BITS;
+    // Strobes in whole 4-byte groups, at least one.
     always_comb begin
-        for (int i = 0; i < WORD_COUNT; i++) doorbell_mask[i] = i < doorbell_words;
+        strobes_ok = s_axi_wstrb != '0;
+        for (int g = 0; g < WORD_GROUPS; g++) begin
+            groups[g] = s_axi_wstrb[4*g];
+            if (s_axi_wstrb[4*g +: 4] != 4'h0 && s_axi_wstrb[4*g +: 4] != 4'hf) strobes_ok = 1'b0;
+        end
     end
-    assign doorbell_ok = doorbell_bytes != 13'd0 && doorbell_bytes <= 13'(MAX_BEATS * 64) &&
-                         written == doorbell_mask;
+
+    assign doorbell_bytes = s_axi_wdata[12:0];
+    assign doorbell_beats = (COUNT_BITS + 1)'((doorbell_bytes + 13'd63) >> 6);
+    // The beats the byte count needs are complete; no other beat has been written.
+    always_comb begin
+        doorbell_ok = doorbell_bytes != 13'd0 && doorbell_bytes <= 13'(MAX_BEATS * 64);
+        for (int i = 0; i < MAX_BEATS; i++) begin
+            if (i < doorbell_beats) begin
+                if (written[i] != '1) doorbell_ok = 1'b0;
+            end else if (written[i] != '0) begin
+                doorbell_ok = 1'b0;
+            end
+        end
+    end
 
     always_comb begin
         resp = RESP_OKAY;
         if (s_axi_awaddr < DOORBELL) begin
-            if (s_axi_awaddr[5:0] % WORD_BYTES != 0 || s_axi_wstrb != '1) resp = RESP_SLVERR;
+            if (!strobes_ok) resp = RESP_SLVERR;
         end else if (s_axi_awaddr == DOORBELL) begin
             if (!doorbell_ok) resp = RESP_SLVERR;
         end else begin
@@ -163,10 +182,18 @@ module r5_request_window #(
     assign m_axis_request_tid = out_id;
 
     always_ff @(posedge aclk) begin
+        if (accept && resp == RESP_OKAY && s_axi_awaddr < DOORBELL) begin
+            for (int b = 0; b < WORD_BYTES; b++) begin
+                if (s_axi_wstrb[b]) beats[index][(word*WORD_BYTES + b)*8 +: 8] <= s_axi_wdata[b*8 +: 8];
+            end
+        end
+    end
+
+    always_ff @(posedge aclk) begin
         if (!aresetn) begin
             s_axi_bvalid <= 1'b0;
             s_axi_bresp <= RESP_OKAY;
-            written <= '0;
+            for (int i = 0; i < MAX_BEATS; i++) written[i] <= '0;
             busy <= 1'b0;
             out_count <= '0;
             out_index <= '0;
@@ -183,7 +210,7 @@ module r5_request_window #(
                 out_index <= out_index + 1'b1;
                 if (m_axis_request_tlast) begin
                     busy <= 1'b0;
-                    written <= '0;
+                    for (int i = 0; i < MAX_BEATS; i++) written[i] <= '0;
                 end
             end
 
@@ -194,17 +221,18 @@ module r5_request_window #(
 
             if (accept) begin
                 if (resp == RESP_OKAY && s_axi_awaddr < DOORBELL) begin
-                    beats[index][word*WORD_BITS +: WORD_BITS] <= s_axi_wdata;
-                    written[index*WORDS + word] <= 1'b1;
+                    for (int g = 0; g < WORD_GROUPS; g++) begin
+                        if (groups[g]) written[index][(word*WORD_BYTES)/4 + g] <= 1'b1;
+                    end
                 end else if (resp == RESP_OKAY) begin
                     busy <= 1'b1;
-                    out_count <= COUNT_BITS'(doorbell_words >> WORD_INDEX_BITS);
+                    out_count <= COUNT_BITS'(doorbell_beats);
                     out_index <= '0;
                     out_bytes <= doorbell_bytes;
                     out_id <= s_axi_wdata[16 +: STREAM_ID_BITS];
                 end else begin
                     if (s_axi_awaddr == DOORBELL) begin
-                        written <= '0;
+                        for (int i = 0; i < MAX_BEATS; i++) written[i] <= '0;
                         error_last_doorbell <= s_axi_wdata[31:0];
                     end
                     error_sticky <= 1'b1;

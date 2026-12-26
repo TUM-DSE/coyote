@@ -383,6 +383,40 @@ module r5_request_window_tb #(
         end
     endtask
 
+    // Writes a packet of `bytes` as pieces of `piece` bytes (4, 16 or 64; at most one host
+    // word) in a shuffled order, then the doorbell. `skip` >= 0 leaves out that piece.
+    task automatic send_window_pieces(input integer seed, input integer bytes, input logic [5:0] id,
+                                      input integer piece, input integer shuffle, input integer skip,
+                                      input logic [1:0] expected);
+        integer n, k, j, t, offset, beat, word, lane, word_bytes, size;
+        integer order [0:255];
+        logic [511:0] data;
+        logic [63:0] strobe;
+        begin
+            word_bytes = HOST_BITS / 8;
+            size = piece < word_bytes ? piece : word_bytes;
+            n = ((bytes + 63) / 64) * 64 / size;
+            for (k = 0; k < n; k++) order[k] = k;
+            for (k = n - 1; k > 0; k--) begin
+                j = (k * 7919 + shuffle * 104729) % (k + 1);
+                t = order[k];
+                order[k] = order[j];
+                order[j] = t;
+            end
+            for (k = 0; k < n; k++) begin
+                if (order[k] == skip) continue;
+                offset = order[k] * size;
+                beat = offset / 64;
+                for (lane = 0; lane < 64; lane = lane + 1)
+                    data[lane*8 +: 8] = (beat*64 + lane) < bytes ? pkt_byte(seed, beat*64 + lane) : 8'd0;
+                word = (offset % 64) / word_bytes;
+                strobe = ((64'd1 << size) - 64'd1) << (offset % word_bytes);
+                host_write(32'(offset), data >> (word * HOST_BITS), strobe, 2'b00);
+            end
+            host_write(DOORBELL, doorbell_word(bytes, id), (64'd1 << word_bytes) - 64'd1, expected);
+        end
+    endtask
+
     // Feature-off path: the request stream is driven as the host DMA path does.
     task automatic send_direct_request(input integer seed, input integer bytes, input logic [5:0] id);
         integer beat;
@@ -518,11 +552,11 @@ module r5_request_window_tb #(
             $display("early doorbell refused with SLVERR; the rewritten request landed");
 
             // Out-of-range and malformed writes: DECERR beyond the window, SLVERR for a
-            // misaligned or partial beat and for a zero-length doorbell. Nothing changes.
+            // partial 4-byte group, no strobe, and a zero-length doorbell. Nothing changes.
             host_write(32'h0000_0800, {64{8'hee}}, 64'hf, 2'b11);
             host_write(32'h0000_0410, {64{8'hee}}, 64'hf, 2'b11);
-            host_write(32'h0000_0021, {64{8'hee}}, 64'hf, 2'b10);
             host_write(32'h0000_0000, {64{8'hee}}, 64'h7, 2'b10);
+            host_write(32'h0000_0000, {64{8'hee}}, 64'h0, 2'b10);
             host_write(DOORBELL, 512'd0, 64'hf, 2'b10);
             check_error_register(1'b1, 2'b10, 5, 32'h0);
             clear_token();
@@ -532,6 +566,63 @@ module r5_request_window_tb #(
             wait_token(token);
             check_landed(6, D3_BYTES);
             $display("out-of-range and malformed writes refused; the next request landed");
+
+            // 808 B as 4 B, 16 B and 64 B pieces (at most one host word each), shuffled.
+            foreach_piece(4, 21);
+            foreach_piece(16, 22);
+            foreach_piece(64, 23);
+
+            // One 4 B piece missing: the doorbell is refused, the pieces are discarded, and
+            // a second doorbell without data is refused too. A full write then lands.
+            axil_write(16'h01e0, 32'd0, 2'b00);
+            clear_token();
+            arm_push();
+            send_window_pieces(24, D9_BYTES, 6'd9, 4, 5, 77, 2'b10);
+            // Only the missing piece (bytes 308..311 of beat 4), then the doorbell: refused,
+            // since the other pieces were discarded.
+            begin
+                logic [511:0] piece_data;
+                for (index = 0; index < 64; index = index + 1) piece_data[index*8 +: 8] = pkt_byte(24, 256 + index);
+                host_write(32'd308, piece_data >> ((52 / (HOST_BITS / 8)) * HOST_BITS),
+                           64'hf << (52 % (HOST_BITS / 8)), 2'b00);
+            end
+            host_write(DOORBELL, doorbell_word(D9_BYTES, 6'd9), 64'hf, 2'b10);
+            check_error_register(1'b1, 2'b10, 2, 32'h0009_0328);
+            wait_cycles(300);
+            assert({tcm[RX_DESCRIPTOR-TCM+3], tcm[RX_DESCRIPTOR-TCM+2],
+                    tcm[RX_DESCRIPTOR-TCM+1], tcm[RX_DESCRIPTOR-TCM]} == 32'd0)
+                else $fatal(1, "doorbell with a missing piece pushed a request");
+            send_window_pieces(25, D9_BYTES, 6'd9, 16, 6, -1, 2'b00);
+            wait_token(token);
+            check_landed(25, D9_BYTES);
+            axil_write(16'h01e0, 32'd0, 2'b00);
+            $display("missing 4 B piece: doorbell refused, pieces discarded; the next request landed");
+
+            // A stray piece in a beat past the byte count: the doorbell is refused.
+            clear_token();
+            arm_push();
+            host_write(32'h0000_0140, {64{8'h5a}}, 64'hf, 2'b00);
+            send_window_pieces(26, D3_BYTES, 6'd3, 16, 7, -1, 2'b10);
+            check_error_register(1'b1, 2'b10, 1, 32'h0003_0070);
+            axil_write(16'h01e0, 32'd0, 2'b00);
+            send_window_pieces(27, D3_BYTES, 6'd3, 16, 8, -1, 2'b00);
+            wait_token(token);
+            check_landed(27, D3_BYTES);
+            $display("stray piece past the byte count: doorbell refused; the next request landed");
+        end
+    endtask
+
+    task automatic foreach_piece(input integer piece, input integer seed);
+        logic [31:0] token;
+        begin
+            clear_token();
+            fill_sentinel(D9_BYTES);
+            arm_push();
+            send_window_pieces(seed, D9_BYTES, 6'd9, piece, seed, -1, 2'b00);
+            wait_token(token);
+            check_landed(seed, D9_BYTES);
+            check_sentinel(D9_BYTES);
+            $display("808 B as %0d B pieces, shuffled: byte-exact", piece < HOST_BITS / 8 ? piece : HOST_BITS / 8);
         end
     endtask
 

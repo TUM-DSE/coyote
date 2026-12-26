@@ -28,14 +28,14 @@
 
 /**
  * AXI4 burst front end of the R5 request window (512-bit host width). A host write
- * burst of 64 B beats (INCR, as a write-combining flush or a wide store produces)
- * is split into single-beat writes on the window's host port, one beat at a time.
- * The window accepts an address and its data together, so both are presented
- * together, and the next beat waits for the window's response to the previous one.
- * The burst response is OKAY, or the first beat response that is not OKAY.
- *
- * Only full-width beats are meaningful: awsize is not checked, and a narrower beat
- * fails the window's strobe check (SLVERR). The window has no read path: every read
+ * burst (INCR) is split into single-beat writes on the window's host port, one beat
+ * at a time; beat i of a burst of awsize bytes per beat is at the start address
+ * aligned down to that size plus i * size, so a narrow burst (a 64 B line as 4 x 16 B
+ * beats, for example) lands at the right offsets. Each beat's strobes select its
+ * bytes; the window assembles beats from such pieces. The window accepts an address
+ * and its data together, so both are presented together, and the next beat waits for
+ * the window's response to the previous one. The burst response is OKAY, or the
+ * first beat response that is not OKAY. The window has no read path: every read
  * burst returns its beats with DECERR, so a host read does not hang.
  */
 module r5_request_window_axi #(
@@ -47,6 +47,7 @@ module r5_request_window_axi #(
     input  logic [ID_BITS-1:0] s_axi_awid,
     input  logic [31:0]        s_axi_awaddr,
     input  logic [7:0]         s_axi_awlen,
+    input  logic [2:0]         s_axi_awsize = 3'd6,
     input  logic               s_axi_awvalid,
     output logic               s_axi_awready,
     input  logic [511:0]       s_axi_wdata,
@@ -81,7 +82,6 @@ module r5_request_window_axi #(
     input  logic               win_bvalid,
     output logic               win_bready
 );
-    localparam integer BEAT_BYTES = 64;
     localparam logic [1:0] RESP_OKAY = 2'b00;
     localparam logic [1:0] RESP_DECERR = 2'b11;
 
@@ -90,6 +90,7 @@ module r5_request_window_axi #(
     state_t state;
     logic [ID_BITS-1:0] id;
     logic [31:0] addr;
+    logic [31:0] size;
     logic [8:0] beats_left;
     logic [1:0] resp;
 
@@ -138,6 +139,7 @@ module r5_request_window_axi #(
             state <= S_ADDR;
             id <= '0;
             addr <= '0;
+            size <= 32'd64;
             beats_left <= '0;
             resp <= RESP_OKAY;
         end else begin
@@ -146,6 +148,7 @@ module r5_request_window_axi #(
                     if (s_axi_awvalid) begin
                         id <= s_axi_awid;
                         addr <= s_axi_awaddr;
+                        size <= 32'd1 << (s_axi_awsize > 3'd6 ? 3'd6 : s_axi_awsize);
                         beats_left <= 9'(s_axi_awlen) + 9'd1;
                         resp <= RESP_OKAY;
                         state <= S_DATA;
@@ -157,7 +160,7 @@ module r5_request_window_axi #(
                 S_WAIT_B: begin
                     if (win_bvalid) begin
                         if (resp == RESP_OKAY) resp <= win_bresp;
-                        addr <= addr + 32'(BEAT_BYTES);
+                        addr <= (addr & ~(size - 32'd1)) + size;
                         beats_left <= beats_left - 9'd1;
                         state <= beats_left == 9'd1 ? S_RESP : S_DATA;
                     end

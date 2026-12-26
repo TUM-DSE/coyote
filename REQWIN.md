@@ -86,17 +86,20 @@ An 808 B request is 13 beats (beat 12 carries 40 valid bytes). A 112 B request i
 
 1. The host writes the beats as write-combining stores, in any order, each beat with full-width stores
    (`storeRequestWindowBeat`): one 64 B AVX-512 store, else four 16 B non-temporal SSE2 stores (x86) or four 16 B
-   `stp` (aarch64), which fill one write-combining line. The window refuses any write narrower than a beat, so the
-   copy must not be a `memcpy` into the mapping: gcc lowers it to `rep movsl`, and on rose (AMD EPYC 7413, no
-   AVX-512) those arrived as 4 B writes, every one refused (window error count 209 for an 808 B request). The
-   window base must be 64 B aligned; `sendRequestWindow` refuses another base.
+   `stp` (aarch64), which fill one write-combining line. The window base must be 64 B aligned; `sendRequestWindow`
+   refuses another base. The window does not depend on the write width: each beat has a written mask per 4-byte
+   group, and a write may carry any strobes made of whole groups, in any order. This matters on rose: a `memcpy`
+   into the mapping (gcc: `rep movsl`) arrived as 4 B writes, and with full-width 16 B stores each 64 B line still
+   arrived as four 16 B beats (BAR4 is non-modifiable, `AXCACHE 0`, through a 128-bit NoC port). The front end
+   (`r5_request_window_axi`) places narrow burst beats at `awsize` steps.
 2. `flushRequestWindow` drains the write-combining buffers: `sfence` on x86 (with or without AVX-512), `dsb st` on
    aarch64. A C++ release fence is not enough on x86: it emits no instruction, so the doorbell could reach the
    window before the data (seen on rose's AMD EPYC, which has no AVX-512).
 3. The doorbell write, then a second flush so the doorbell is not held in a write-combining buffer. The window
-   accepts the doorbell only if the written beats are exactly the beats the byte count needs (bitmap equality).
-   A doorbell that arrives before all data is refused (SLVERR) and the beats written so far are discarded. The
-   window therefore does not depend on PCIe write order alone: a late beat cannot be pushed as stale data.
+   accepts the doorbell only if the beats the byte count needs are complete (every 4-byte group written) and no
+   other beat is touched. A doorbell that arrives before all data is refused (SLVERR) and everything written so
+   far is discarded. The window therefore does not depend on PCIe write order alone: a late piece cannot be pushed
+   as stale data.
 4. The window streams the packet into `s_axis_request` (512-bit beats, `tkeep` from the byte count, `tlast` on
    the final beat, stream ID from the doorbell). The packet queue and the mover then push it into R5 TCM as
    they do for H2C data: same descriptor, same token, same pop.
@@ -143,8 +146,8 @@ write-combining buffers fill and the host stalls. Nothing is overwritten, and no
 | Case | Response | State |
 |---|---|---|
 | Out of range (offset ≥ 0x400 except the doorbell), or doorbell at 0x400 + 4 or beyond | DECERR | error recorded |
-| Data word misaligned, or not all strobes set | SLVERR | error recorded, written words kept |
-| Doorbell with zero bytes, more than 1024 bytes, or words not equal to the byte count | SLVERR | error and doorbell word recorded, written words discarded |
+| Data write with no strobe, or a 4-byte group partly set | SLVERR | error recorded, written data kept |
+| Doorbell with zero bytes, more than 1024 bytes, a needed beat incomplete, or another beat written | SLVERR | error and doorbell word recorded, written data discarded |
 
 Posted writes return no status to the CPU. The host reads the sticky error register (0x1e0, 0x1e4, 0x1e8)
 after a request and clears it with a write to 0x1e0.
@@ -184,15 +187,18 @@ zero padding and the doorbell word for 808, 112, 64 and 1024 B, and the refusal 
   host writes, and `REQUEST_WINDOW=0`. It drives the window through the queue's host ports and checks TCM through a
   single-outstanding AXI model. The cases are the d9 808 B and d3 112 B requests (byte-exact, sentinel untouched),
   reverse-order beats, back-to-back requests, an early doorbell (SLVERR, sticky error), DECERR/SLVERR writes and a
-  zero-length doorbell, and the feature word.
+  zero-length doorbell, 808 B as shuffled 4 B, 16 B and 64 B pieces (at most one host word each), a doorbell with
+  one 4 B piece missing (refused; the other pieces are discarded, so the missing piece alone is refused too), and
+  the feature word.
 - `r5_request_window_axi_tb`: the AXI burst front end, with random W gaps, DECERR across the window end, a refused
-  doorbell and sink stalls.
+  doorbell, sink stalls, 808 B as one 4×16 B burst per line (lines in reverse order) and as one burst of 208 4 B
+  beats, and a missing 16 B piece (refused, pieces discarded).
 - `r5_request_route_tb` (flake check `request-window-rtl`): the shell route. A 512-bit AXI4 write leg into
   `r5_request_window_axi`, the window, the packet queue and the provider, with the DMA stream on the same queue.
   Cases: the AXI 808 B packet (a read on the leg answers DECERR); a DMA 112 B packet with the window idle; a window
   doorbell held while a DMA packet is open (it waits, then both land in order); two DMA packets with no idle cycle,
-  then a window packet; and DMA and window packets concurrently. A monitor fails if a DMA beat is taken during a
-  window packet. Removing the packet-start gate makes the back-to-back case fail (checked). With `SHORT_PULL=1`
+  then a window packet; DMA and window packets concurrently; and the 808 B packet as 16 B beats, alone and
+  concurrently with DMA packets. A monitor fails if a DMA beat is taken during a window packet. Removing the packet-start gate makes the back-to-back case fail (checked). With `SHORT_PULL=1`
   (`MOVER_SHORT_PULL`, feature bit 5) a last case answers the window request via short pull: the R5 writes a response
   from the request bytes, the pull reads 3 of 13 beats, and a 112 B DMA request is accepted during the pull. The wire
   carries zeros past the data, and the DMA packet lands byte-exact. Expecting 4 data beats fails it (checked).
