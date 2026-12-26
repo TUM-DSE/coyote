@@ -81,11 +81,40 @@ inline void flushRequestWindow() {
 }
 
 /*
+ * Writes one 64 B beat from the 64 B-aligned `beat` to the 64 B-aligned `dst` with full-width stores.
+ * The window refuses any write narrower than a beat, so the copy must not become narrow string or byte
+ * stores (a memcpy into the mapping compiles to rep movsl, 4 B writes). Without AVX-512, four 16 B
+ * stores fill one write-combining line, which the flush emits as one 64 B write.
+ */
+inline void storeRequestWindowBeat(volatile uint8_t *dst, const uint8_t *beat) {
+    uint8_t *out = const_cast<uint8_t *>(dst);
+#if defined(__AVX512F__)
+    _mm512_store_si512(out, _mm512_load_si512(beat));
+#elif defined(__x86_64__) || defined(__i386__)
+    for (size_t i = 0; i < request_window::BEAT_BYTES; i += 16) {
+        _mm_stream_si128(reinterpret_cast<__m128i *>(out + i),
+                         _mm_load_si128(reinterpret_cast<const __m128i *>(beat + i)));
+    }
+#elif defined(__aarch64__)
+    for (size_t i = 0; i < request_window::BEAT_BYTES; i += 16) {
+        uint64_t lo, hi;
+        std::memcpy(&lo, beat + i, 8);
+        std::memcpy(&hi, beat + i + 8, 8);
+        asm volatile("stp %x0, %x1, [%2]" ::"r"(lo), "r"(hi), "r"(out + i) : "memory");
+    }
+#else
+    std::memcpy(out, beat, request_window::BEAT_BYTES);
+#endif
+}
+
+/*
  * Writes one request of `bytes` from `data` into the window at `window`, then rings the doorbell.
- * Returns false (and writes nothing) if the request does not fit the window.
+ * Returns false (and writes nothing) if the request does not fit the window or `window` is not 64 B
+ * aligned (mapRequestWindow returns a page-aligned base).
  */
 inline bool sendRequestWindow(volatile uint8_t *window, const void *data, size_t bytes, uint32_t streamId) {
     if (bytes == 0 || bytes > request_window::MAX_BYTES) return false;
+    if (reinterpret_cast<uintptr_t>(window) % request_window::BEAT_BYTES != 0) return false;
     const auto *src = static_cast<const uint8_t *>(data);
     size_t beats = (bytes + request_window::BEAT_BYTES - 1) / request_window::BEAT_BYTES;
 
@@ -93,12 +122,7 @@ inline bool sendRequestWindow(volatile uint8_t *window, const void *data, size_t
         alignas(64) uint8_t buf[request_window::BEAT_BYTES] = {0};
         size_t off = beat * request_window::BEAT_BYTES;
         std::memcpy(buf, src + off, std::min(request_window::BEAT_BYTES, bytes - off));
-        uint8_t *dst = const_cast<uint8_t *>(window + off);
-#ifdef __AVX512F__
-        _mm512_store_si512(dst, _mm512_load_si512(buf));
-#else
-        std::memcpy(dst, buf, request_window::BEAT_BYTES);
-#endif
+        storeRequestWindowBeat(window + off, buf);
     }
     // The data before the doorbell, so the doorbell never passes it; then the doorbell itself, so it is
     // not held in a write-combining buffer.

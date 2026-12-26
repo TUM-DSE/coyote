@@ -25,7 +25,7 @@
  */
 
 // Host-side check of sendRequestWindow against a plain buffer: beat bytes, zero padding after the
-// request, the doorbell word, and refusal of requests that do not fit.
+// request, the doorbell word, and refusal of requests that do not fit or of a misaligned window.
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -60,6 +60,10 @@ int main() {
     uint8_t byte = 0;
     assert(!sendRequestWindow(window, &byte, 0, 0));
     assert(!sendRequestWindow(window, window, 1025, 0));
+    // A window base that is not 64 B aligned would split beats: refused, nothing written.
+    for (size_t i = 0; i < sizeof(window); i++) window[i] = 0xee;
+    assert(!sendRequestWindow(window + 16, &byte, 1, 0));
+    for (size_t i = 0; i < sizeof(window); i++) assert(window[i] == 0xee);
     std::printf("r5_request_window_test: PASS\n");
     return 0;
 }

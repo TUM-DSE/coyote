@@ -84,8 +84,12 @@ An 808 B request is 13 beats (beat 12 carries 40 valid bytes). A 112 B request i
 
 ## Ordering
 
-1. The host writes the beats as write-combining stores (AVX-512 in `sendRequestWindow` when built for it), in any
-   order.
+1. The host writes the beats as write-combining stores, in any order, each beat with full-width stores
+   (`storeRequestWindowBeat`): one 64 B AVX-512 store, else four 16 B non-temporal SSE2 stores (x86) or four 16 B
+   `stp` (aarch64), which fill one write-combining line. The window refuses any write narrower than a beat, so the
+   copy must not be a `memcpy` into the mapping: gcc lowers it to `rep movsl`, and on rose (AMD EPYC 7413, no
+   AVX-512) those arrived as 4 B writes, every one refused (window error count 209 for an 808 B request). The
+   window base must be 64 B aligned; `sendRequestWindow` refuses another base.
 2. `flushRequestWindow` drains the write-combining buffers: `sfence` on x86 (with or without AVX-512), `dsb st` on
    aarch64. A C++ release fence is not enough on x86: it emits no instruction, so the doorbell could reach the
    window before the data (seen on rose's AMD EPYC, which has no AVX-512).
