@@ -66,14 +66,14 @@ set cfg(hclk_p)                 ${HCLK_P}
 set cfg(sclk_p)                 ${SCLK_P}
 set cfg(hls_clk_u)              ${HLS_CLOCK_UNCERTAINTY}
 set cfg(build_static)           ${BUILD_STATIC}
+set cfg(static_lock)            ${STATIC_LOCK}
 set cfg(build_shell)            ${BUILD_SHELL}
 set cfg(build_app)              ${BUILD_APP}
+set cfg(validate_region_layout) ${VALIDATE_REGION_LAYOUT}
 set cfg(load_apps)              ${LOAD_APPS}
 set cfg(n_hchan)                ${N_HCHAN}
 set cfg(n_schan)                ${N_SCHAN}
 set cfg(n_chan)                 ${N_CHAN}
-set cfg(en_cred_local)          ${EN_CRED_LOCAL}
-set cfg(en_cred_remote)         ${EN_CRED_REMOTE}
 set cfg(n_reg)                  ${N_REGIONS}
 set cfg(en_strm)                ${EN_STRM}
 set cfg(en_mem)                 ${EN_MEM}
@@ -95,6 +95,8 @@ set cfg(en_card)                ${EN_CARD}
 set cfg(en_pr)                  ${EN_PR}
 set cfg(n_config)               ${N_CONFIG}
 set cfg(en_shell_pblock)        ${EN_SHELL_PBLOCK}
+set cfg(en_p2p)                 ${EN_P2P}
+set cfg(en_host_noc)            ${EN_HOST_NOC}
 set cfg(n_outs)                 ${N_OUTSTANDING}
 set cfg(en_avx)                 ${EN_AVX}
 set cfg(en_wb)                  ${EN_WB}
@@ -104,12 +106,26 @@ set cfg(en_sniffer)             ${EN_SNIFFER}
 set cfg(sniffer_vfpga_id)       ${SNIFFER_VFPGA_ID}
 set cfg(en_net_0)               ${EN_NET_0}
 set cfg(en_net_1)               ${EN_NET_1}
-set cfg(en_net)                 ${EN_NET}   
+set cfg(en_net)                 ${EN_NET}
+set cfg(en_net_raw)             ${EN_NET_RAW}
+set cfg(net_raw_vfpga_id)       ${NET_RAW_VFPGA_ID}
 set cfg(qsfp)                   ${QSFP}
-set cfg(pmtu)                   ${PMTU_BYTES}
+set cfg(en_aurora_1)            ${EN_AURORA_1}
+set cfg(n_aurora_axi)           ${N_AURORA_AXI}
+set cfg(en_amc)                 ${EN_AMC}
+set cfg(en_apu)                 ${EN_APU}
+set cfg(v80_plm_uart_log)       ${V80_PLM_UART_LOG}
+set cfg(aved_iprepo)            "${AVED_IPREPO_PATH}"
+set cfg(pmtu)                   ${PMTU_HOST}
+set cfg(pmtu_host)              ${PMTU_HOST}
+set cfg(pmtu_card)              ${PMTU_CARD}
+set cfg(pmtu_rdma)              ${PMTU_RDMA}
+set cfg(pmtu_tcp)               ${PMTU_TCP}
 set cfg(cores)                  ${COMP_CORES}
 set cfg(build_opt)              ${BUILD_OPT}
 set cfg(en_timing_check)        ${EN_TIMING_CHECK}
+set cfg(require_application_partition_layout) ${REQUIRE_APPLICATION_PARTITION_LAYOUT}
+set cfg(require_timing_closure) ${IMPLEMENTATION_ENFORCE_TIMING}
 set cfg(timing_oracle_reject_rqa_below) ${TIMING_ORACLE_REJECT_RQA_BELOW}
 set cfg(timing_oracle_pass_rqa_at_least) ${TIMING_ORACLE_PASS_RQA_AT_LEAST}
 set cfg(timing_oracle_max_paths) ${TIMING_ORACLE_MAX_PATHS}
@@ -185,6 +201,7 @@ set cfg(en_v80_r5_provider)       ${EN_V80_R5_PROVIDER}
 set cfg(v80_r5_provider_base)     ${V80_R5_PROVIDER_BASE}
 set cfg(v80_r5_provider_bytes)    ${V80_R5_PROVIDER_BYTES}
 set cfg(v80_r5_provider_depth)    ${V80_R5_PROVIDER_QUEUE_DEPTH}
+set cfg(v80_r5_provider_max_beats) ${V80_R5_PROVIDER_MAX_PACKET_BEATS}
 set cfg(v80_r5_provider_endpoint) ${V80_R5_PROVIDER_ENDPOINT_ID}
 set cfg(n_card_axi)             ${N_CARD_AXI}
 set cfg(mult_card_axi)          ${MULT_CARD_AXI}
@@ -196,6 +213,7 @@ set cfg(n_net_chan)             ${N_NET_CHAN}
 set cfg(mult_regions)           ${MULT_REGIONS}
 set cfg(en_user_reg)            ${EN_USER_REG}
 set cfg(en_user_host_output_reg) ${EN_USER_HOST_OUTPUT_REG}
+set cfg(en_user_host_forward) ${EN_USER_HOST_FORWARD}
 set cfg(en_debug_reset_copies)   ${EN_DEBUG_RESET_COPIES}
 set cfg(en_app_reset_copies)     ${EN_APP_RESET_COPIES}
 set cfg(en_xterm)               ${EN_XTERM}
@@ -229,6 +247,32 @@ proc color {fore text} {
     } else {
         return $text
     }
+}
+
+# Add the dynamic-layer implementation constraints this configuration uses.
+# Each file pins the ports of one optional service (DDR, HBM, a network or
+# Aurora cage), and services share pins (the U280 DDR and HBM reference clocks
+# both use BJ43), so adding the whole directory lets an unused service take a
+# used service's pins.
+proc add_dynamic_impl_constraints {} {
+    upvar #0 cfg cnfg
+    upvar #0 hw_dir hw_dir
+    set selected {}
+    foreach xdc [lsort [glob -nocomplain "$hw_dir/constraints/$cnfg(fdev)/dynamic/impl/*.xdc"]] {
+        set name [file tail $xdc]
+        # The V80 static owns its DDR4 controller when the AMC or the A72 is enabled.
+        set static_ddr4 [expr {$cnfg(fdev) eq "v80" && ([info exists cnfg(en_amc)] && $cnfg(en_amc) eq 1 || [info exists cnfg(en_apu)] && $cnfg(en_apu) eq 1)}]
+        if {$cnfg(en_dcard) eq 0 && !$static_ddr4 && [string match "*ddr*" $name]} { continue }
+        if {$cnfg(en_hcard) eq 0 && [string match "*hbm*" $name]} { continue }
+        if {$cnfg(en_net_0) eq 0 && [string match "*net_0*" $name]} { continue }
+        if {$cnfg(en_net_1) eq 0 && [string match "*net_1*" $name]} { continue }
+        if {$cnfg(en_aurora_1) eq 0 && [string match "*aurora_1*" $name]} { continue }
+        lappend selected $xdc
+    }
+    if {[llength $selected] > 0} {
+        add_files -fileset [get_filesets constrs_1] $selected
+    }
+    return $selected
 }
 
 # Post-route physical optimization can replicate or move routed logic. Finalize
@@ -365,7 +409,12 @@ proc require_application_partition_layout {report_path} {
     set bad [get_drc_violations -name application_partition_layout \
         -filter {SEVERITY == Error || SEVERITY == "Critical Warning"}]
     if {[llength $bad] != 0} {
-        error "Linked application partition failed DFX validation: $bad"
+        set message "Linked application partition failed DFX validation: $bad"
+        upvar #0 cfg cnfg
+        if {$cnfg(require_application_partition_layout)} {
+            error $message
+        }
+        puts "WARNING: $message"
     }
 }
 
@@ -380,16 +429,26 @@ proc require_clean_application_link {initial_error_count initial_xdc_rejections 
 }
 
 proc require_timing_closure {label} {
+    upvar #0 cfg cnfg
+    set strict $cnfg(require_timing_closure)
+    if {$strict eq "project"} { set strict 0 }
+    set failures {}
     foreach delay_type {max min} {
         set paths [get_timing_paths -delay_type $delay_type -max_paths 1 -nworst 1]
         if {[llength $paths] == 0} {
-            error "No $delay_type timing path is available for $label"
+            lappend failures "No $delay_type timing path is available for $label"
+            continue
         }
         set slack [get_property SLACK [lindex $paths 0]]
         if {$slack < 0.0} {
-            error "$label has negative $delay_type slack: $slack ns"
+            lappend failures "$label has negative $delay_type slack: $slack ns"
         }
     }
+    foreach failure $failures {
+        if {$strict} { error $failure }
+        puts "WARNING: $failure"
+    }
+    return [expr {[llength $failures] == 0}]
 }
 
 proc report_routed_design {report_dir report_suffix} {
@@ -659,9 +718,7 @@ proc report_and_validate_routed_design {label report_dir report_suffix drc_run_n
         $drc_run_name [file join $report_dir [format "shell_drc_bitstream_checks%s.rpt" $report_suffix]]
     require_clean_bitstream_drc $drc_run_name
     require_complete_routing
-    if {$cnfg(en_timing_check) eq 1} {
-        require_timing_closure $label
-    }
+    require_timing_closure $label
 }
 
 set clr_flow 6

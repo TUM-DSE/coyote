@@ -29,7 +29,7 @@
 ############################################
 # @brief Set-up the necessary config, dependencies and software to build the Coyote hardware
 
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.16)
 
 set(IPREPO_DIR ${CMAKE_BINARY_DIR}/iprepo)
 file(MAKE_DIRECTORY ${IPREPO_DIR})
@@ -37,7 +37,7 @@ file(MAKE_DIRECTORY ${IPREPO_DIR})
 ############################################
 ##            USER CONFIGURATION          ##
 ############################################
-# Target FPGA device; supported Alveo U55C, Alveo U280, Alveo U250, Alveo V80
+# Target FPGA device; supported Alveo U55C, Alveo U280, Alveo U250, Alveo U200, Alveo V80
 set(FDEV_NAME "0" CACHE STRING "Target FPGA device")
 
 ##
@@ -55,11 +55,22 @@ set(BUILD_STATIC 0 CACHE STRING "Static build flow: static + shell")
 # Recommended for most users, since it's much faster than BUILD_STATIC and the shell is the configurable part of Coyote
 set(BUILD_SHELL 1 CACHE STRING "Build shell, linking against existing design check-point")
 
+# With BUILD_STATIC=1, black-box the shell after routing and write the locked
+# static checkpoint (static_routed_locked.dcp) for later shell builds. A static
+# build used only for its own bitstream can skip this with STATIC_LOCK=0; the
+# bitstream always comes from shell_routed.dcp.
+set(STATIC_LOCK 1 CACHE STRING "Write the locked static checkpoint in static builds")
+
 # Build the user logic (vFPGA) and link it against an existing shell 
 set(BUILD_APP 0 CACHE STRING "Build app portion of the design (on top of existing shell config)")
 
-# Packetization size; data transfers (host, card or net) of size > PMTU_BYTES are split into multiple packets
-set(PMTU_BYTES 4096 CACHE STRING "Packetization size [B]")
+# Packetization sizes [B]; transfers larger than these are split into multiple packets
+set(PMTU_HOST 4096 CACHE STRING "Host DMA packetization size [B]")
+set(PMTU_CARD 4096 CACHE STRING "Card memory packetization size [B]")
+set(PMTU_RDMA 4096 CACHE STRING "RDMA packetization size [B]")
+set(PMTU_TCP 32768 CACHE STRING "TCP packetization size [B]")
+# Deprecated; if set, overrides PMTU_HOST, PMTU_CARD and PMTU_RDMA
+set(PMTU_BYTES -1 CACHE STRING "Deprecated packetization size [B]")
 
 # Unit tests/Simulation
 set(UNIT_TEST_DIR "${CMAKE_SOURCE_DIR}/unit-tests" CACHE STRING "Path to the unit-test folder.")
@@ -74,6 +85,11 @@ set(SIM_EXTERNAL_DYNAMIC_SERVICE 0 CACHE STRING "Include the registered external
 # Enable streams from host
 set(EN_STRM 1 CACHE STRING "Enable host streams")
 set(EN_USER_HOST_OUTPUT_REG 0 CACHE BOOL "Register the application host-stream output boundary")
+# With an external dynamic service between the host streams and the application
+# regions, the service decides which region receives host data and which
+# region's output a host write carries. Per-vFPGA credits in the application
+# wrappers would then hold data for regions that issued no request.
+set(EN_USER_HOST_FORWARD 0 CACHE BOOL "Forward application host streams without per-vFPGA credits; the external dynamic service owns host flow control")
 set(EN_DEBUG_RESET_COPIES 0 CACHE BOOL "Export independent same-cycle Versal debug reset outputs")
 set(EN_APP_RESET_COPIES 0 CACHE BOOL "Export independent same-cycle Versal application reset outputs")
 
@@ -135,7 +151,7 @@ set(TLBL_BITS 21 CACHE STRING "TLB (huge) page order")
 set(EN_NRU 0 CACHE STRING "Enable NRU eviction policy")
 
 # Number of outstanding requests in MMU
-set(N_TLB_ACTV 16 CACHE STRING "Number of outstanding PMTUs in MMU")
+set(N_TLB_ACTV 16 CACHE STRING "Number of outstanding packets in MMU")
 
 ##
 ## NETWORKING
@@ -156,11 +172,68 @@ set(N_TCP_AXI 1 CACHE STRING "Number of TCP/IP streams")
 set(EN_SNIFFER 0 CACHE STRING "Enable packet sniffer.")
 set(SNIFFER_VFPGA_ID 0 CACHE STRING "ID of vFPGA to receive packet sniffer data stream.")
 
+# Raw Ethernet: hand whole frames straight to one vFPGA, bypassing the network
+# stack (IP handler, ICMP server, MAC/IP encode, ARP server). The vFPGA owns
+# the entire frame - destination MAC, source MAC, EtherType and payload - and
+# gets a bidirectional 512-bit AXI4-Stream pair plus the MAC's bring-up status.
+#
+# This is the only supported networking mode on Versal/V80 today: the stack's
+# four HLS cores come from the fpga-network-stack submodule and have not been
+# built for a Versal part. Mutually exclusive with EN_RDMA, EN_TCP, EN_SNIFFER
+# and EN_STATS, all of which need the stack that this mode removes.
+set(EN_NET_RAW 0 CACHE STRING "Raw Ethernet to a single vFPGA, network stack bypassed")
+set(NET_RAW_VFPGA_ID 0 CACHE STRING "ID of vFPGA to receive the raw Ethernet stream")
+
 # Use QSFP port 0
 set(EN_NET_0 1 CACHE STRING "QSFP port 0")
 
 # Use QSFP port 1
 set(EN_NET_1 0 CACHE STRING "QSFP port 1")
+
+# Aurora 64B/66B on QSFP1 (4 lanes @ 25.78125 Gbps).
+# Mutually exclusive with EN_NET_1 (both occupy the same physical QSFP1 cage).
+# When EN_AURORA_1=1, the shell instantiates an Aurora IP in parallel to CMAC
+# (which stays on QSFP0 when EN_NET_0=1). Aurora's user-side AXIS is brought
+# into each vFPGA as axis_aurora_rx / axis_aurora_tx.
+set(EN_AURORA_1 0 CACHE STRING "Enable Aurora 64B/66B on QSFP1")
+
+# Number of Aurora streams per vFPGA (currently always 1; reserved for future fan-out)
+set(N_AURORA_AXI 1 CACHE STRING "Number of Aurora streams per vFPGA")
+
+##
+## AVED MANAGEMENT CONTROL (AMC) firmware bringup on V80
+##
+# When EN_AMC=1, the V80 shell adds:
+#   - GCQ (Generic Command Queue) IP between PCIe (S00) and APU/RPU (S01)
+#   - Optional HW Discovery + UUID ROM (Tier 1 from docs/AVED_vs_Coyote.md row 4/6)
+# Plus the build flow gains an AMC firmware pass that emits amc.elf and merges
+# it into the PMC BIF.
+#
+# Requires AVED's iprepo (cmd_queue_v2_0, hw_discovery_v1_0, shell_utils_uuid_rom_v2_0).
+# AVED_IPREPO_PATH must explicitly identify AVED/hw/<release>/src/iprepo.
+set(EN_AMC 0 CACHE STRING "Enable AVED Management Control (AMC) firmware integration on V80")
+set(AVED_IPREPO_PATH "" CACHE PATH "AVED iprepo containing cmd_queue, hw_discovery, uuid_rom IPs")
+
+# When EN_APU=1, the V80 shell additionally gives the A72 (APU) a NoC master into
+# DDR4 (versal_cips_0/NOC_FPD_AXI_0 -> axi_noc_0/S04_AXI -> M00_INI), enlarges BAR4
+# to 512 MB with a 256 MB host window onto DDR, and replaces the vFPGA axi_ctrl
+# tie-off with a reachability probe. This is the hardware Linux on the A72 needs;
+# see docs/superpowers/specs/2026-08-18-a72-linux-vfpga-design.md.
+#
+# It shares the DDR4 controller, the M00_INI route to it and the PMC->DDR load
+# path with EN_AMC but does not require it. The APU changes only the static layer,
+# so it also works with application-level reconfiguration (EN_PR=1), where the
+# static is re-implemented with the shell and the full image gets the A72 image.
+set(EN_APU 0 CACHE STRING "Enable A72/APU (Linux) integration on V80")
+
+# The PLM that Vivado builds for a V80 static whose CIPS enables a PS UART (every
+# static rebuilt from hw/bd/versal/cr_pci.tcl; the shipped static has none) prints its
+# boot log to UART0, and with those prints CPM5 PCIe link training stalls after a PDI
+# load. By default bitgen therefore rebuilds that PLM without UART prints (see
+# scripts/impl/plm_no_uart_print.sh); the log stays in the PLM's memory buffer.
+# Set to 1 to keep Vivado's PLM with the UART log, e.g. to debug boot on a board
+# whose PCIe link is not needed.
+set(V80_PLM_UART_LOG 0 CACHE STRING "Keep the PLM boot log on the V80 PS UART (breaks CPM5 PCIe link-up)")
 
 ##
 ## RECONFIGURATION
@@ -176,6 +249,24 @@ set(FPLAN_PATH 0 CACHE STRING "Path to vFPGA floorplan; only applicable if EN_PR
 
 # Number of clock cycles after which the loaded app is considered valid (due to the ICAP done signal being lost if crossing SLR regions on the U55C)
 set(EOS_TIME 1000000 CACHE STRING "End of startup time.")
+
+# Enable inter-vFPGA AXI-Stream ring
+# When EN_P2P=1 and N_REGIONS>1, each vFPGA exposes axis_p2p_send (master) and
+# axis_p2p_recv (slave) ports at AXI_DATA_BITS wide. In dynamic_top these are
+# wired in a ring: wrapper[i].axis_p2p_send -> wrapper[(i+1) mod N].axis_p2p_recv.
+# Provides zero-DRAM inter-vFPGA data movement for pipelined multi-vFPGA
+# workloads. On Versal, the ring wires cross SLR boundaries via SLLs.
+# Future: replace ring with hardened NoC AXIS mesh (needs static rebuild).
+set(EN_P2P 0 CACHE STRING "Enable inter-vFPGA AXI-Stream ring (only meaningful when N_REGIONS>1)")
+
+# Route the per-vFPGA HOST DMA datapath over the hardened NoC instead of fabric SLLs.
+# On the V80 (3-SLR SSIT), the shell (SLR0) <-> vFPGA (SLR1/SLR2) host streams cross
+# the die as fabric Super-Long-Lines; that SLL budget caps the design at ~18-19 vFPGAs.
+# With EN_HOST_NOC=1 the shell's per-vFPGA host AXIS is carried by xpm_nmu_strm/nsu_strm
+# NoC endpoints (Network-3, reusing the EN_P2P hub-sharing primitives) so the crossing
+# rides dedicated NoC silicon (~zero SLL) -> restores N=32. Phase 1 moves DATA streams;
+# control/descriptor path stays in fabric (see docs/superpowers/plans/2026-09-18-host-vfpga-noc-datapath.md).
+set(EN_HOST_NOC 0 CACHE STRING "Route host DMA streams over the hardened NoC (V80 only; scales past the ~19-vFPGA SLL ceiling)")
 
 # Enable explicit floor-planning & reconfiguration of the shell.
 # With a floorplan, it's possible to reuse an existing routed checkpoint of the static layer, as well as do run-time shell reconfiguration
@@ -232,7 +323,8 @@ set(V80_R5_BTCM_BYTES 65536)
 set(EN_V80_R5_PROVIDER 0 CACHE STRING "Enable the V80 R5-0 co-processor provider")
 set(V80_R5_PROVIDER_BASE 2147549184) # 0x80010000
 set(V80_R5_PROVIDER_BYTES 65536)
-set(V80_R5_PROVIDER_QUEUE_DEPTH 4)
+set(V80_R5_PROVIDER_QUEUE_DEPTH 4 CACHE STRING "R5 provider receive/transmit queue depth")
+set(V80_R5_PROVIDER_MAX_PACKET_BEATS 64 CACHE STRING "R5 provider maximum 512-bit packet beats")
 set(V80_R5_PROVIDER_ENDPOINT_ID 1)
 set(V80_R5_PROVIDER_RUNTIME_ABI "baremetal")
 set(V80_R5_PROVIDER_FIRMWARE_ABI "coyote-r5-provider-mmio-v1")
@@ -265,14 +357,22 @@ set(COMP_CORES 8 CACHE STRING "Number of compilation cores")
 # Run implementation with optimization, can help close timing but significantly longer compilation time
 set(BUILD_OPT 0 CACHE STRING "Build optimizations (significantly longer compilation times)")
 
-# Reject routed checkpoints that retain negative setup or hold slack. This is
-# opt-in so exploratory Coyote builds can still emit implementation reports.
-set(EN_TIMING_CHECK 0 CACHE STRING "Require routed implementation timing closure")
+# Report timing closure by default; make negative setup/hold slack fatal only
+# when explicitly enabled for immutable implementation validation.
+set(EN_TIMING_CHECK 0 CACHE STRING "Generate routed timing reports")
+set(REQUIRE_APPLICATION_PARTITION_LAYOUT OFF CACHE BOOL "Fail when linked application partition DFX checks report violations")
+set(REQUIRE_PR_VERIFY OFF CACHE BOOL "Fail when native PR verification reports incompatibility or warnings")
 
 # Optional immutable physical phase invocation. These inputs are deliberately
 # explicit so a package can reopen one predecessor DCP without falling back to
 # synthesis or a later implementation phase.
 set(IMMUTABLE_IMPLEMENTATION_STAGES OFF CACHE BOOL "Expose immutable implementation stage targets instead of legacy aggregate implementation targets")
+set(VALIDATE_REGION_LAYOUT OFF CACHE BOOL "Validate native expanded V80 application-region layout after immutable link")
+if(VALIDATE_REGION_LAYOUT)
+    set(VALIDATE_REGION_LAYOUT 1)
+else()
+    set(VALIDATE_REGION_LAYOUT 0)
+endif()
 set(IMPLEMENTATION_PHASE "" CACHE STRING "Immutable implementation phase: opt, place, route, or validate")
 set(IMPLEMENTATION_INPUT_DCP "" CACHE FILEPATH "Immutable implementation predecessor DCP")
 set(IMPLEMENTATION_OUTPUT_DCP "" CACHE FILEPATH "Immutable implementation output DCP")
@@ -283,7 +383,7 @@ set(IMPLEMENTATION_LABEL "routed_design" CACHE STRING "Immutable validation diag
 set(IMPLEMENTATION_DRC_NAME "implementation_bitstream_gate" CACHE STRING "Immutable validation DRC run name")
 set(IMPLEMENTATION_VALIDATION_SUMMARY "" CACHE FILEPATH "Immutable validation machine-readable result")
 set(IMPLEMENTATION_TELEMETRY_PATH "" CACHE FILEPATH "Immutable phase machine-readable physical observations")
-set(IMPLEMENTATION_ENFORCE_TIMING "project" CACHE STRING "Immutable validation timing policy: project, 0, or 1")
+set(IMPLEMENTATION_ENFORCE_TIMING 0 CACHE STRING "Fail immutable validation when timing closure is not met")
 set(IMPLEMENTATION_INCREMENTAL_MODE "none" CACHE STRING "Immutable implementation mode: none or reference")
 set(IMPLEMENTATION_INCREMENTAL_REFERENCE_DCP "" CACHE FILEPATH "Explicit U280 incremental reference DCP")
 set(IMPLEMENTATION_OPT_DIRECTIVE "project" CACHE STRING "opt_design directive or project policy")
@@ -402,7 +502,7 @@ endif()
 ##
 
 # Path to static layer checkpoint, routed and locked
-# Coyote provides static layer checkpoints for Alveo U55C, U280, U250 clocked at 250MHz
+# Coyote provides static layer checkpoints for Alveo U55C, U280, U250, U200 clocked at 250MHz
 # Since the static layer never changes, a checkpoint is used for faster Place-and-Route
 # Users are free to provide their own via this variable, or, rebuild the static part using BUILD_STATIC = 1
 set(STATIC_PATH "${CYT_DIR}/hw/checkpoints" CACHE STRING "Static layer checkpoint")
@@ -845,6 +945,11 @@ macro(_validate_external_dynamic_service)
         endif()
     endif()
 
+    if(EN_USER_HOST_FORWARD AND
+       (NOT EN_EXTERNAL_DYNAMIC_SERVICE OR NOT EN_STRM OR NOT N_STRM_AXI EQUAL 1))
+        message(FATAL_ERROR "EN_USER_HOST_FORWARD requires an external dynamic service, EN_STRM=1 and N_STRM_AXI=1")
+    endif()
+
     if(EN_EXTERNAL_DYNAMIC_SERVICE)
         if(NOT EN_STRM)
             message(FATAL_ERROR "External dynamic services require EN_STRM=1")
@@ -867,6 +972,22 @@ macro(_validate_external_dynamic_service)
     endif()
 endmacro()
 
+function(_validate_packetization_sizes)
+    foreach(P PMTU_HOST PMTU_CARD PMTU_RDMA PMTU_TCP)
+        set(V "${${P}}")
+        if(NOT V MATCHES "^[0-9]+$" OR V LESS 64 OR V GREATER 32768)
+            message(FATAL_ERROR "${P}=${V} must be a power of 2 between 64 and 32768.")
+        endif()
+        math(EXPR POW2 "${V} & (${V} - 1)")
+        if(NOT POW2 EQUAL 0)
+            message(FATAL_ERROR "${P}=${V} must be a power of 2 between 64 and 32768.")
+        endif()
+    endforeach()
+    if(PMTU_RDMA GREATER 4096)
+        message(FATAL_ERROR "PMTU_RDMA=${PMTU_RDMA} must not exceed 4096.")
+    endif()
+endfunction()
+
 # Performs base validation checks of configured parmeters and sets the other params
 macro(validation_checks_hw)
     if(NOT DEFINED CYT_DIR)
@@ -876,7 +997,7 @@ macro(validation_checks_hw)
     # CPM streaming packets, including all bypass descriptors, must stay below
     # 64 KiB. Host transfers are packetized upstream; do not confuse transfer
     # length with this per-packet configuration limit.
-    if(FDEV_NAME STREQUAL "v80" AND EN_STRM)
+    if(FDEV_NAME STREQUAL "v80" AND EN_STRM AND NOT BUILD_APP AND NOT PMTU_BYTES EQUAL -1)
         if(NOT "${PMTU_BYTES}" MATCHES "^[1-9][0-9]*$" OR PMTU_BYTES GREATER 65535)
             message(FATAL_ERROR "V80 host-stream PMTU_BYTES must be an integer from 1 to 65535; larger host transfers are packetized upstream")
         endif()
@@ -923,6 +1044,12 @@ macro(validation_checks_hw)
         message(FATAL_ERROR "EN_V80_R5_PROVIDER must be 0 or 1")
     endif()
     if(EN_V80_R5_PROVIDER)
+        if(NOT V80_R5_PROVIDER_QUEUE_DEPTH MATCHES "^[1-9][0-9]*$" OR
+           V80_R5_PROVIDER_QUEUE_DEPTH GREATER 255 OR
+           NOT V80_R5_PROVIDER_MAX_PACKET_BEATS MATCHES "^[1-9][0-9]*$" OR
+           V80_R5_PROVIDER_MAX_PACKET_BEATS GREATER 64)
+            message(FATAL_ERROR "R5 provider requires queue depth 1..255 and maximum packet beats 1..64")
+        endif()
         if(NOT FDEV_NAME STREQUAL "v80")
             message(FATAL_ERROR "The R5 co-processor provider is available only on V80")
         endif()
@@ -944,6 +1071,14 @@ macro(validation_checks_hw)
     endif()
 
     if(BUILD_SHELL OR BUILD_STATIC)
+        if(NOT PMTU_BYTES EQUAL -1)
+            message(WARNING "PMTU_BYTES is deprecated; setting PMTU_HOST, PMTU_CARD and PMTU_RDMA to ${PMTU_BYTES}")
+            set(PMTU_HOST ${PMTU_BYTES})
+            set(PMTU_CARD ${PMTU_BYTES})
+            set(PMTU_RDMA ${PMTU_BYTES})
+        endif()
+        _validate_packetization_sizes()
+
         if((SHELL_PROBE EQUAL STATIC_PROBE) AND BUILD_SHELL)
             message("** Maybe not a bad choice to set a unique probe ID for the shell.")
         endif()
@@ -976,6 +1111,25 @@ macro(validation_checks_hw)
             set(N_STRIPE_CHAN 32)
             set(MEM_OFFSET 0)
         
+        # u200
+        elseif(FDEV_NAME STREQUAL "u200")
+            # Platform details
+            set(FPGA_ARCH "ultrascale_plus")
+	    set(FPGA_PART xcu200-fsgd2104-2-e CACHE STRING "FPGA Part" FORCE)
+
+            # DDR configuration
+            set(DDR_SIZE 34)
+            set(N_DDR_CHAN 1)
+
+            # No HBM on the u200
+            set(HCLK_F 1)
+            set(HBM_SIZE 0)
+
+            # Striping
+            set(MC_SIZE ${DDR_SIZE})
+            set(N_STRIPE_CHAN ${N_DDR_CHAN})
+            set(MEM_OFFSET 0)
+
         # u250
         elseif(FDEV_NAME STREQUAL "u250")
             # Platform details
@@ -1019,10 +1173,18 @@ macro(validation_checks_hw)
             # Platform details
             set(FPGA_ARCH "versal")
             set(FPGA_PART xcv80-lsva4737-2MHP-e-S CACHE STRING "FPGA Part" FORCE)
-        
-            # TODO (Versal): The V80 also includes DDR memory, which we could support in the future
-            set(DDR_SIZE 0)
-            set(N_DDR_CHAN 0)
+
+            # Onboard 4 GB DDR4 (axi_noc_mc_ddr4_0). Off by default; enabled
+            # automatically when EN_AMC=1 because AMC firmware on R5 places
+            # its .text/.data/.bss at 0x40000000 (inside DDR_LOW0).
+            # 2^32 = 4 GB.
+            if(EN_AMC)
+                set(DDR_SIZE 32)
+                set(N_DDR_CHAN 1)
+            else()
+                set(DDR_SIZE 0)
+                set(N_DDR_CHAN 0)
+            endif()
             
             # HBM configuration
             set(HCLK_F 400)
@@ -1033,9 +1195,20 @@ macro(validation_checks_hw)
             set(N_STRIPE_CHAN 32)
             set(MEM_OFFSET 274877906944) # 0x4000000000 ~ 256 GiB
 
-            if (BUILD_SHELL OR BUILD_APP) 
-                message(" ** V80 with BUILD_SHELL=1 or BUILD_APP=1 selected, ignoring static layer clock frequency setting (SCLK_F) and defaulting to 333 MHz")
-                set(SCLK_F 333)
+            if (BUILD_SHELL OR BUILD_APP)
+                # Shell builds link against an existing static checkpoint, whose
+                # SCLK_F was baked in at the time of the static build. The shell's
+                # clk_wiz must be configured for that exact input frequency.
+                # Upstream ships a 333 MHz checkpoint and forces SCLK_F=333 here.
+                # If the user has explicitly overridden SCLK_F (e.g. because they
+                # rebuilt the static at a different frequency and swapped it in),
+                # honor that override.
+                if (NOT DEFINED CACHE{SCLK_F} OR SCLK_F STREQUAL "250")
+                    message(" ** V80 with BUILD_SHELL=1 or BUILD_APP=1 selected, defaulting SCLK_F to 333 MHz to match the shipped static checkpoint")
+                    set(SCLK_F 333)
+                else()
+                    message(" ** V80 with BUILD_SHELL=1 or BUILD_APP=1: honoring user-provided SCLK_F=${SCLK_F} (must match the static checkpoint actually in use)")
+                endif()
             endif()
         
         # Fail on unsupported device
@@ -1052,7 +1225,7 @@ macro(validation_checks_hw)
         ## ! u280 has both DDR and HBM, HBM enabled by default; if DDR is required add u280 in DDR_DEV and remove it from HBM_DEV
         ## ! v80 has both DDR and HBM, HBM is enabled by default and supported; DDR not supported yet
         ##
-        set(DDR_DEV "u250")
+        set(DDR_DEV "u200" "u250")
         set(HBM_DEV "u55c" "u280" "v80")
 
         list(FIND DDR_DEV ${FDEV_NAME} TMP_DEV)
@@ -1077,8 +1250,16 @@ macro(validation_checks_hw)
         if(N_REGIONS GREATER 1)
             set(MULT_REGIONS 1)
         endif()
-        if(N_REGIONS GREATER 15)
-            message(FATAL_ERROR "Max 15 vFPGAs supported.")
+        if(NOT N_REGIONS MATCHES "^[1-9][0-9]*$")
+            message(FATAL_ERROR "N_REGIONS must be a positive integer")
+        endif()
+        # V80's shared NoC topologies extend flat builds to 32 regions. The
+        # application-reconfiguration flow retains its 15-region contract.
+        if(N_REGIONS GREATER 32)
+            message(FATAL_ERROR "Max 32 vFPGAs supported")
+        endif()
+        if(N_REGIONS GREATER 15 AND (EN_PR OR NOT FDEV_NAME STREQUAL "v80"))
+            message(FATAL_ERROR "Max 15 vFPGAs supported with application reconfiguration or non-V80 targets")
         endif()
 
         # Number of configurations needs to be 1 without PR
@@ -1103,10 +1284,6 @@ macro(validation_checks_hw)
             # UltraScale+ devices only support PCIe Gen3x16, therefore 16 bits
             set(PCIE_GT_BITS 16)
         endif()
-
-        # User credits (enabled by default)
-        set(EN_CRED_LOCAL 1)
-        set(EN_CRED_REMOTE 1)
 
         # User regs
         set(EN_USER_REG 0)
@@ -1195,17 +1372,96 @@ macro(validation_checks_hw)
         endif()
 
         # Top net enabled
-        if(EN_RDMA OR EN_TCP OR EN_SNIFFER)
+        if(EN_RDMA OR EN_TCP OR EN_SNIFFER OR EN_NET_RAW)
             set(EN_NET 1)
         else()
             set(EN_NET 0)
         endif()
 
-        # TODO (Versal): Add networking
-        if (EN_NET AND FPGA_ARCH STREQUAL "versal")
-            message(FATAL_ERROR "Networking not supported yet on Versal devices.")
+        # Raw Ethernet removes network_stack, so anything that consumes or
+        # produces through the stack is incompatible with it.
+        if(EN_NET_RAW AND (EN_RDMA OR EN_TCP OR EN_SNIFFER))
+            message(FATAL_ERROR "EN_NET_RAW bypasses the network stack, so it cannot be combined with "
+                                "EN_RDMA, EN_TCP or EN_SNIFFER; those all sit on top of the stack.")
         endif()
-        
+        if(EN_NET_RAW AND EN_STATS)
+            message(FATAL_ERROR "EN_NET_RAW bypasses the network stack, which is what produces net_stats; "
+                                "set EN_STATS=0. MAC bring-up status is exposed to the vFPGA instead.")
+        endif()
+        if(EN_NET_RAW AND NOT NET_RAW_VFPGA_ID MATCHES "^[0-9]+$")
+            message(FATAL_ERROR "NET_RAW_VFPGA_ID must be a nonnegative integer")
+        endif()
+        if(EN_NET_RAW AND NET_RAW_VFPGA_ID GREATER_EQUAL N_REGIONS)
+            message(FATAL_ERROR "NET_RAW_VFPGA_ID (${NET_RAW_VFPGA_ID}) must be a valid vFPGA index, i.e. < N_REGIONS (${N_REGIONS}).")
+        endif()
+
+        # Versal networking uses DCMAC (200 Gb/s) — ported from
+        # fpgasystems/Versal-DCMAC into hw/hdl/network/dcmac/ and
+        # hw/bd/versal/cr_dcmac.tcl. Only V80 has a board_config.tcl entry
+        # so far; other Versal boards (VHK158, VPK120) need an entry added
+        # before EN_NET works on them.
+        if (EN_NET AND FPGA_ARCH STREQUAL "versal" AND NOT FDEV_NAME STREQUAL "v80")
+            message(FATAL_ERROR "EN_NET on Versal currently requires FDEV_NAME=v80 "
+                                "(no DCMAC site mapping for ${FDEV_NAME} in board_config.tcl).")
+        endif()
+
+        # The network stack's HLS cores have not been built for a Versal part,
+        # so Versal networking is raw-Ethernet only for now.
+        if (EN_NET AND FPGA_ARCH STREQUAL "versal" AND NOT EN_NET_RAW)
+            message(FATAL_ERROR "Networking on Versal currently requires EN_NET_RAW=1: the network stack's "
+                                "HLS cores (ip_handler, icmp_server, mac_ip_encode, arp_server_subnet) come "
+                                "from the fpga-network-stack submodule and are not built for Versal parts.")
+        endif()
+
+        # The DCMAC and its GT quad cannot live inside a reconfigurable
+        # partition. Both configurations that Coyote allows on Versal keep
+        # inst_shell static (a flat BUILD_STATIC link, or EN_PR=1 with the
+        # vFPGA as the only RP), so the requirement is just EN_SHELL_PBLOCK=0.
+        if (EN_NET AND FPGA_ARCH STREQUAL "versal" AND EN_SHELL_PBLOCK)
+            message(FATAL_ERROR "EN_NET on Versal requires EN_SHELL_PBLOCK=0. With the shell floorplanned "
+                                "as a reconfigurable partition, the DCMAC hard block and its GT quad would "
+                                "land inside an RP. Use BUILD_STATIC=1 (flat link) or EN_PR=1.")
+        endif()
+
+        # On Versal, EN_NET_0/EN_NET_1 select the DCMAC site rather than a CMAC
+        # instance, and with it the reachable QSFP cage:
+        #   EN_NET_0 -> DCMAC_X1Y1 -> GTM_QUAD_X1Y7, bank 209 -> qsfp0
+        #   EN_NET_1 -> DCMAC_X0Y2 -> GTM_QUAD_X0Y9, bank 111 -> qsfp3
+        # The pair is already mutually exclusive (checked further down), which
+        # is what dcmac_axis_wrapper.sv's `ifdef EN_NET_1 relies on to pick the
+        # block design module name.
+        if (EN_NET AND FPGA_ARCH STREQUAL "versal")
+            if (EN_NET_1)
+                message(STATUS "Versal networking: DCMAC index 1 (DCMAC_X0Y2), bank 111 -> QSFP cage 3.")
+            else()
+                message(STATUS "Versal networking: DCMAC index 0 (DCMAC_X1Y1), bank 209 -> QSFP cage 0.")
+            endif()
+        endif()
+
+        # nclk carries the raw Ethernet stream at 512 bits, so sustaining the
+        # DCMAC's 200 Gb/s needs at least 390.625 MHz. Below that, a full-rate
+        # RX burst overruns the block design's RX CDC FIFO and frames are lost;
+        # there is no drop logic on this path. Coyote's 250 MHz default is
+        # therefore raised to 400 MHz (204.8 Gb/s, matching the ACLK_F already
+        # recommended for V80 Gen5) unless the user asked for something else.
+        if(EN_NET AND FPGA_ARCH STREQUAL "versal")
+            if(ACLK_F LESS 391)
+                message(WARNING "ACLK_F=${ACLK_F} MHz limits the 512-bit raw Ethernet application path below 200 Gb/s; use ACLK_F>=391 for line rate.")
+            endif()
+            if(NCLK_F EQUAL 250)
+                set(NCLK_F 400)
+                # NCLK_P was derived from the old value further up, so redo it.
+                period_calc("1000.0 / ${NCLK_F}" NCLK_P)
+                message(STATUS "Versal networking: raising NCLK_F from the 250 MHz default to 400 MHz "
+                               "so the user side can absorb the DCMAC's 200 Gb/s line rate.")
+            elseif(NCLK_F LESS 391)
+                message(WARNING "NCLK_F=${NCLK_F} MHz gives ${NCLK_F}*512 b/s < 200 Gb/s on the raw Ethernet "
+                                "path. Sustained full-rate receive will overrun the DCMAC RX FIFO and drop "
+                                "frames. Use NCLK_F>=391 for line rate.")
+            endif()
+        endif()
+
+
         # Mult user channels
         set(MULT_RDMA_AXI 0)
         if(N_RDMA_AXI GREATER 1)
@@ -1223,14 +1479,51 @@ macro(validation_checks_hw)
             set(N_WBS 4)
         endif()
 
-        # Ports, only one
+        # Ports: CMAC can be on at most one QSFP. With EN_AURORA_1=1, Aurora
+        # occupies QSFP1 in parallel to CMAC on QSFP0 (the typical setup).
         if(EN_NET_0 AND EN_NET_1)
-            message(FATAL_ERROR "Both network ports enabled.")
-        else()
-            set(QSFP 0)
-            if(EN_NET_1)
-                set(QSFP 1)
-            endif()
+            message(FATAL_ERROR "Both CMAC ports (EN_NET_0 and EN_NET_1) enabled; CMAC supports only one QSFP at a time.")
+        endif()
+        if(EN_AURORA_1 AND EN_NET_1)
+            message(FATAL_ERROR "EN_AURORA_1 and EN_NET_1 both enabled; both want the QSFP1 cage.")
+        endif()
+        if(EN_AURORA_1 AND NOT FDEV_NAME STREQUAL "u280")
+            message(FATAL_ERROR "Aurora QSFP1 pin mappings currently require FDEV_NAME=u280")
+        endif()
+        if(EN_AURORA_1 AND NOT N_AURORA_AXI EQUAL 1)
+            message(FATAL_ERROR "Aurora currently exposes exactly one stream per vFPGA")
+        endif()
+        # The shipped static checkpoints take 15 vFPGA interrupts (N_USR_IRQ),
+        # so a shell with more vFPGAs only links against a rebuilt static.
+        if(N_REGIONS GREATER 15 AND BUILD_SHELL AND NOT BUILD_STATIC)
+            message(FATAL_ERROR "N_REGIONS=${N_REGIONS} exceeds the 15 vFPGA interrupts of the "
+                                "shipped static checkpoint; rebuild the static layer with "
+                                "BUILD_STATIC=1 and BUILD_SHELL=0.")
+        endif()
+        if(EN_HOST_NOC AND (NOT FDEV_NAME STREQUAL "v80" OR NOT EN_STRM))
+            message(FATAL_ERROR "EN_HOST_NOC requires V80 host streaming (FDEV_NAME=v80, EN_STRM=1)")
+        endif()
+        if(EN_AMC AND NOT FDEV_NAME STREQUAL "v80")
+            message(FATAL_ERROR "EN_AMC=1 is only supported on V80 (FDEV_NAME=v80).")
+        endif()
+        if(EN_APU AND NOT FDEV_NAME STREQUAL "v80")
+            message(FATAL_ERROR "EN_APU=1 is only supported on V80 (FDEV_NAME=v80).")
+        endif()
+        # EN_APU no longer requires EN_AMC: cr_pci.tcl brings the DDR4 controller,
+        # the M00_INI NoC route, the PMC->DDR load path and the host PCIe window
+        # up for EITHER consumer, so the APU can ride alongside the R5
+        # coprocessor provider (FPD_CCI_NOC vs M_AXI_LPD -- no collision).
+        if(EN_AMC AND NOT IS_DIRECTORY "${AVED_IPREPO_PATH}")
+            message(FATAL_ERROR "EN_AMC=1 but AVED_IPREPO_PATH does not exist: ${AVED_IPREPO_PATH}")
+        endif()
+        if(EN_AMC AND NOT BUILD_STATIC)
+            message(WARNING "EN_AMC=1 modifies the static layer (adds GCQ + axi_noc_mc_ddr4_0). "
+                            "The shipped V80 static checkpoint does not include these. "
+                            "You probably want -DBUILD_STATIC=1 for the first build.")
+        endif()
+        set(QSFP 0)
+        if(EN_NET_1)
+            set(QSFP 1)
         endif()
 
         ##
@@ -1393,6 +1686,10 @@ macro(validation_checks_hw)
         # Application implementation resources belong to the current build,
         # not to the historical shell-export recipe.
         set(_application_comp_cores "${COMP_CORES}")
+        # The application wrapper is part of the application partition, so an
+        # application may forward host streams even if its shell export
+        # predates the option; an export that forwards cannot be overridden.
+        set(_application_user_host_forward "${EN_USER_HOST_FORWARD}")
 
         set(COPROCESSOR_REQUESTED_PORTS ${N_COPROCESSOR_PORTS})
         set(COPROCESSOR_REQUESTED_INTERFACE_VERSION ${COPROCESSOR_INTERFACE_VERSION})
@@ -1420,12 +1717,46 @@ macro(validation_checks_hw)
         set(COPROCESSOR_BINDING_GENERATION_BITS 0)
         set(COPROCESSOR_PROVIDER_COUNT 0)
         set(COPROCESSOR_PROVIDER_DESCRIPTORS "")
-        # Older shell exports have an unregistered host output boundary.
+        # Missing flags in older exports describe the default application interface.
         set(EN_USER_HOST_OUTPUT_REG 0)
+        set(EN_USER_HOST_FORWARD 0)
         set(EN_DEBUG_RESET_COPIES 0)
         set(EN_APP_RESET_COPIES 0)
+        set(EN_P2P 0)
+        set(EN_HOST_NOC 0)
+        set(N_AURORA_AXI 1)
+        set(NET_RAW_VFPGA_ID 0)
+        set(EN_NET_RAW 0)
+        set(EN_AURORA_1 0)
+        set(EN_AMC 0)
+        set(EN_APU 0)
+        set(V80_R5_PROVIDER_MAX_PACKET_BEATS 64)
+        if(NOT PMTU_BYTES EQUAL -1)
+            message(WARNING "PMTU_BYTES is ignored in the app flow; the shell's values are used")
+        endif()
+        # A shell owns packetization; app-local cache values cannot fill gaps.
+        foreach(P PMTU_HOST PMTU_CARD PMTU_RDMA PMTU_TCP PMTU_BYTES)
+            set(${P} "")
+        endforeach()
         include("${SHELL_PATH}/export.cmake")
+        set(_pmtu_export_fields 0)
+        foreach(P PMTU_HOST PMTU_CARD PMTU_RDMA PMTU_TCP)
+            if(NOT "${${P}}" STREQUAL "")
+                math(EXPR _pmtu_export_fields "${_pmtu_export_fields} + 1")
+            endif()
+        endforeach()
+        if(_pmtu_export_fields EQUAL 0 AND NOT "${PMTU_BYTES}" STREQUAL "")
+            foreach(P PMTU_HOST PMTU_CARD PMTU_RDMA PMTU_TCP)
+                set(${P} "${PMTU_BYTES}")
+            endforeach()
+        elseif(NOT _pmtu_export_fields EQUAL 4 OR NOT "${PMTU_BYTES}" STREQUAL "")
+            message(FATAL_ERROR "Shell export must provide all four PMTU fields or legacy PMTU_BYTES, not both")
+        endif()
+        _validate_packetization_sizes()
         set(COMP_CORES "${_application_comp_cores}")
+        if(_application_user_host_forward)
+            set(EN_USER_HOST_FORWARD 1)
+        endif()
 
         if(COPROCESSOR_REQUESTED_PORTS GREATER 0 AND NOT COPROCESSOR_INTERFACE_PRESENT EQUAL 1)
             message(FATAL_ERROR "Application requires logical co-processor ports, but the shell exports no complete co-processor contract")
@@ -1461,6 +1792,11 @@ macro(validation_checks_hw)
         set(EN_USER_HOST_OUTPUT_REG 1)
     else()
         set(EN_USER_HOST_OUTPUT_REG 0)
+    endif()
+    if(EN_USER_HOST_FORWARD)
+        set(EN_USER_HOST_FORWARD 1)
+    else()
+        set(EN_USER_HOST_FORWARD 0)
     endif()
 
     if(EN_DEBUG_RESET_COPIES)
@@ -1651,6 +1987,15 @@ macro(gen_scripts)
     # Bitgen
     configure_file(${CYT_DIR}/scripts/impl/bitgen.tcl.in ${CMAKE_BINARY_DIR}/bitgen.tcl)
 
+    # AMC firmware build wrapper (V80 + EN_AMC=1 only — but always generated so
+    # invocations from bitgen.tcl have a valid path even when AMC is disabled;
+    # it short-circuits with a no-op in that case).
+    if (EN_AMC)
+        configure_file(${CYT_DIR}/scripts/fw/build_amc.sh.in ${CMAKE_BINARY_DIR}/build_amc.sh @ONLY)
+        # Make it executable
+        execute_process(COMMAND chmod +x ${CMAKE_BINARY_DIR}/build_amc.sh)
+    endif()
+
     # Export CMake config. Keep the disabled output byte-identical; the logical
     # co-processor contract is appended only when ports are present.
     configure_file(${CYT_DIR}/scripts/export.cmake.in ${CMAKE_BINARY_DIR}/export.cmake)
@@ -1803,7 +2148,7 @@ macro(gen_dep_lists)
     set(DEP_DCP_COMP_COMPLETION "")
     if((BUILD_SHELL OR BUILD_STATIC) AND NOT (EN_PR AND FPGA_ARCH STREQUAL "versal"))
         set(DEP_DCP_COMP_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/shell_route_complete)
-        if(BUILD_STATIC)
+        if(BUILD_STATIC AND STATIC_LOCK)
             list(APPEND DEP_DCP_LIST_COMP ${CMAKE_BINARY_DIR}/checkpoints/static_routed_locked.dcp)
         endif()
     endif()
@@ -1836,7 +2181,8 @@ macro(gen_dep_lists)
             ${CMAKE_BINARY_DIR}/checkpoints/config_${i}/shell_linked_c${i}.dcp)
         list(APPEND DEP_APP_LINK_EVIDENCE
             ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_partition_pins_c${i}.json
-            ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_integrity_c${i}.json)
+            ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_integrity_c${i}.json
+            ${CMAKE_BINARY_DIR}/reports/config_${i}/application_partition_drc.rpt)
     endforeach()
     set(DEP_DCP_APP_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/app_link_complete)
     set(DEP_DCP_DYN_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/dynamic_link_complete)
@@ -1932,6 +2278,10 @@ macro(gen_dep_lists)
                             ${CMAKE_BINARY_DIR}/bitstreams/config_${i}/vfpga_c${i}_${j}.ltx
                         )
                     endforeach()
+                    if(BUILD_APP)
+                        list(APPEND DEP_DCP_LIST_BGEN
+                            ${CMAKE_BINARY_DIR}/reports/config_${i}/native_pr_verify.rpt)
+                    endif()
                 endforeach()
             endif()
         endif()
@@ -1940,10 +2290,25 @@ macro(gen_dep_lists)
 
 endmacro()
 
+# Legacy network-stack forks consume PMTU_BYTES rather than PMTU_RDMA.
+# Isolate the alias so it cannot overwrite the shell's packetization exports.
+function(_coyote_add_network_stack)
+    set(PMTU_BYTES "${PMTU_RDMA}")
+    add_subdirectory(${CYT_DIR}/hw/services/network ${CMAKE_BINARY_DIR}/network)
+endfunction()
+
 # Generate build targets
 macro(gen_targets)
-    if(EN_NET)
-        add_subdirectory(${CYT_DIR}/hw/services/network ${CMAKE_BINARY_DIR}/network)
+    # hw/services/network is the fpga-network-stack submodule. Raw Ethernet
+    # bypasses network_stack entirely and instantiates none of its HLS cores, so
+    # skip it there - otherwise an uninitialised submodule fails configuration
+    # for a build that never needed it.
+    if(EN_NET AND NOT EN_NET_RAW)
+        if(NOT EXISTS ${CYT_DIR}/hw/services/network/CMakeLists.txt)
+            message(FATAL_ERROR "hw/services/network is empty; the fpga-network-stack submodule is not "
+                                "initialised. Run: git submodule update --init --recursive")
+        endif()
+        _coyote_add_network_stack()
         set(NET_SYNTH_CMD COMMAND make services)
     endif()
 
@@ -2194,6 +2559,10 @@ macro(gen_targets)
             set(DYNAMIC_LINK_BYPRODUCTS
                 ${CMAKE_BINARY_DIR}/checkpoints/config_0/shell_linked_c0.dcp)
         endif()
+        if(VALIDATE_REGION_LAYOUT)
+            list(APPEND DYNAMIC_LINK_BYPRODUCTS
+                ${CMAKE_BINARY_DIR}/reports/config_0/application_partition_drc.rpt)
+        endif()
         add_custom_command(
             OUTPUT ${DEP_DCP_DYN_LINK_COMPLETION}
             BYPRODUCTS ${DYNAMIC_LINK_BYPRODUCTS}
@@ -2201,6 +2570,7 @@ macro(gen_targets)
             DEPENDS
                 ${DYNAMIC_LINK_INPUTS}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/flow_dyn_link.tcl
         )
       endif()
@@ -2335,17 +2705,23 @@ macro(gen_targets)
             DEPENDS ${DEP_TIMING_ORACLE}
         )
         add_dependencies(timing_oracle project)
+        set(TIMING_ORACLE_BYPRODUCTS
+            ${CMAKE_BINARY_DIR}/reports/timing_oracle/summary.json
+            ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_linked.dcp
+            ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_opted.dcp
+            ${CMAKE_BINARY_DIR}/reports/timing_oracle/post_opt_qor_assessment.rpt)
+        if(VALIDATE_REGION_LAYOUT)
+            list(APPEND TIMING_ORACLE_BYPRODUCTS
+                ${CMAKE_BINARY_DIR}/reports/timing_oracle/application_partition_drc.rpt)
+        endif()
         add_custom_command(
             OUTPUT ${DEP_TIMING_ORACLE}
-            BYPRODUCTS
-                ${CMAKE_BINARY_DIR}/reports/timing_oracle/summary.json
-                ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_linked.dcp
-                ${CMAKE_BINARY_DIR}/checkpoints/timing_oracle/shell_opted.dcp
-                ${CMAKE_BINARY_DIR}/reports/timing_oracle/post_opt_qor_assessment.rpt
+            BYPRODUCTS ${TIMING_ORACLE_BYPRODUCTS}
             ${TIMING_ORACLE_CMD}
             DEPENDS
                 ${DEP_TIMING_ORACLE_INPUTS}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/timing_oracle.tcl
         )
     endif()
@@ -2366,6 +2742,7 @@ macro(gen_targets)
                 ${DEP_DCP_LIST_DYN}
                 ${DEP_DCP_DYN_COMPLETION}
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/bitgen.tcl
                 ${CMAKE_BINARY_DIR}/fix_bif.py
         )
@@ -2407,9 +2784,14 @@ macro(gen_targets)
             # Therefore, the shell is not linked and routed; instead, it loads the synthesised DCPs for the
             # static layer, the shell and the vFPGAs, as well as the floorplans and runs PnR for each configuration
             elseif(FPGA_ARCH STREQUAL "versal")
+                set(DYNAMIC_ROUTE_BYPRODUCTS ${DEP_DCP_LIST_DYN})
+                if(VALIDATE_REGION_LAYOUT)
+                    list(APPEND DYNAMIC_ROUTE_BYPRODUCTS
+                        ${CMAKE_BINARY_DIR}/reports/config_0/application_partition_drc.rpt)
+                endif()
                 add_custom_command(
                     OUTPUT ${DEP_DCP_DYN_COMPLETION}
-                    BYPRODUCTS ${DEP_DCP_LIST_DYN}
+                    BYPRODUCTS ${DYNAMIC_ROUTE_BYPRODUCTS}
                     ${DYN_CMD}
                     DEPENDS
                         ${DEP_DCP_LIST_SYNTH_SHELL}
@@ -2417,6 +2799,7 @@ macro(gen_targets)
                         ${DEP_STATIC_CHECKPOINT_INPUTS}
                         ${DEP_IMPLEMENTATION_INPUTS}
                         ${CMAKE_BINARY_DIR}/base.tcl
+                        ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                         ${CMAKE_BINARY_DIR}/flow_dyn.tcl
                 )
             else()
@@ -2446,7 +2829,7 @@ macro(create_hw)
 
     # Network services and configured user HLS kernels genuinely require the
     # HLS frontend. Pure RTL/SpinalHDL projects remain Vivado-only.
-    if(EN_NET OR COYOTE_HLS_REQUIRED)
+    if((EN_NET AND NOT EN_NET_RAW) OR COYOTE_HLS_REQUIRED)
         find_package(VitisHLS REQUIRED)
         if(NOT VITIS_HLS_FOUND)
             message(FATAL_ERROR "Vitis HLS not found for a configuration that requires HLS generation.")

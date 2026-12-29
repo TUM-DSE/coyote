@@ -235,6 +235,65 @@ module design_user_wrapper_{{ c_reg }} (
     (* io_buffer_type = "none" *) output logic                                filter_config_valid,
 {% endif %}
 
+{% if ( cnfg.en_net_raw and ( cnfg.net_raw_vfpga_id == c_reg ) ) %}
+    // Raw Ethernet, 512-bit AXI4-Stream in the aclk domain. Bidirectional,
+    // unlike the sniffer above: net_raw_rx delivers received frames and
+    // net_raw_tx accepts frames to transmit. mac_status reports MAC bring-up.
+    (* io_buffer_type = "none" *) input  logic[AXI_NET_BITS-1:0]              net_raw_rx_tdata,
+    (* io_buffer_type = "none" *) input  logic[AXI_NET_BITS/8-1:0]            net_raw_rx_tkeep,
+    (* io_buffer_type = "none" *) input  logic                                net_raw_rx_tlast,
+    (* io_buffer_type = "none" *) output logic                                net_raw_rx_tready,
+    (* io_buffer_type = "none" *) input  logic                                net_raw_rx_tvalid,
+    (* io_buffer_type = "none" *) output logic[AXI_NET_BITS-1:0]              net_raw_tx_tdata,
+    (* io_buffer_type = "none" *) output logic[AXI_NET_BITS/8-1:0]            net_raw_tx_tkeep,
+    (* io_buffer_type = "none" *) output logic                                net_raw_tx_tlast,
+    (* io_buffer_type = "none" *) input  logic                                net_raw_tx_tready,
+    (* io_buffer_type = "none" *) output logic                                net_raw_tx_tvalid,
+    (* io_buffer_type = "none" *) input  logic[7:0]                           mac_status,
+    (* io_buffer_type = "none" *) output logic                                mac_reg_req,
+    (* io_buffer_type = "none" *) output logic                                mac_reg_wr,
+    (* io_buffer_type = "none" *) output logic[31:0]                          mac_reg_addr,
+    (* io_buffer_type = "none" *) output logic[31:0]                          mac_reg_wdata,
+    (* io_buffer_type = "none" *) input  logic                                mac_reg_rsp,
+    (* io_buffer_type = "none" *) input  logic[31:0]                          mac_reg_rdata,
+    (* io_buffer_type = "none" *) input  logic[1:0]                           mac_reg_resp,
+{% endif %}
+
+{% if cnfg.en_aurora_1 and c_reg == 0 %}
+    // Aurora 64B/66B AXI4-Stream (256-bit user-side, aclk domain). Single-vFPGA
+    // routing: bound to wrapper instance 0 only (mirrors bypass pattern).
+    (* io_buffer_type = "none" *) input  logic[255:0]                         aurora_rx_tdata,
+    (* io_buffer_type = "none" *) input  logic[31:0]                          aurora_rx_tkeep,
+    (* io_buffer_type = "none" *) input  logic                                aurora_rx_tlast,
+    (* io_buffer_type = "none" *) output logic                                aurora_rx_tready,
+    (* io_buffer_type = "none" *) input  logic                                aurora_rx_tvalid,
+    (* io_buffer_type = "none" *) output logic[255:0]                         aurora_tx_tdata,
+    (* io_buffer_type = "none" *) output logic[31:0]                          aurora_tx_tkeep,
+    (* io_buffer_type = "none" *) output logic                                aurora_tx_tlast,
+    (* io_buffer_type = "none" *) input  logic                                aurora_tx_tready,
+    (* io_buffer_type = "none" *) output logic                                aurora_tx_tvalid,
+    (* io_buffer_type = "none" *) input  logic                                aurora_channel_up,
+    (* io_buffer_type = "none" *) input  logic[3:0]                           aurora_lane_up,
+{% endif %}
+
+
+{% if cnfg.en_p2p %}
+    // Inter-vFPGA AXI-Stream (ring topology)
+    // Each vFPGA sends to the next in the ring and receives from the previous.
+    // Wiring is done in dynamic_top: wrapper[i].axis_p2p_send -> wrapper[(i+1)%N].axis_p2p_recv
+    (* io_buffer_type = "none" *) output logic[AXI_DATA_BITS-1:0]             axis_p2p_send_tdata,
+    (* io_buffer_type = "none" *) output logic[AXI_DATA_BITS/8-1:0]           axis_p2p_send_tkeep,
+    (* io_buffer_type = "none" *) output logic                                axis_p2p_send_tlast,
+    (* io_buffer_type = "none" *) output logic[P2P_DEST_BITS-1:0]             axis_p2p_send_tdest,
+    (* io_buffer_type = "none" *) input  logic                                axis_p2p_send_tready,
+    (* io_buffer_type = "none" *) output logic                                axis_p2p_send_tvalid,
+    (* io_buffer_type = "none" *) input  logic[AXI_DATA_BITS-1:0]             axis_p2p_recv_tdata,
+    (* io_buffer_type = "none" *) input  logic[AXI_DATA_BITS/8-1:0]           axis_p2p_recv_tkeep,
+    (* io_buffer_type = "none" *) input  logic                                axis_p2p_recv_tlast,
+    (* io_buffer_type = "none" *) output logic                                axis_p2p_recv_tready,
+    (* io_buffer_type = "none" *) input  logic                                axis_p2p_recv_tvalid,
+{% endif %}
+
 {% if cnfg.fpga_arch == 'ultrascale_plus' %}
     // Debug
     (* io_buffer_type = "none" *) input  logic                                S_BSCAN_drck,
@@ -250,8 +309,8 @@ module design_user_wrapper_{{ c_reg }} (
     (* io_buffer_type = "none" *) input  logic                                S_BSCAN_capture,
     (* io_buffer_type = "none" *) input  logic                                S_BSCAN_bscanid_en,
     (* io_buffer_type = "none" *) input  logic                                dclk,
-{% elif cnfg.fpga_arch == 'versal' and cnfg.en_pr %}   
-    // Debug
+{% elif cnfg.fpga_arch == 'versal' and cnfg.en_pr %}
+    // Region-local debug, selected by the bundled AXI router in dynamic_top.
     (* io_buffer_type = "none" *) input  logic[63:0]    	                s_axi_debug_hub_araddr,
     (* io_buffer_type = "none" *) input  logic[1:0]		                    s_axi_debug_hub_arburst,
     (* io_buffer_type = "none" *) input  logic[3:0]		                    s_axi_debug_hub_arcache,
@@ -295,12 +354,70 @@ module design_user_wrapper_{{ c_reg }} (
     (* io_buffer_type = "none" *) input  logic                              dresetn,
 {% endif %}
 
+{% if cnfg.en_amc and c_reg == 0 %}
+    // OCM mailbox: vFPGA raw 32-bit AXI4 master out (-> shell -> S_AXI_LPD -> OCM)
+    // + doorbell irq to R5 (pl_ps_irq1). Master: AW/AR/W are outputs, ready/R/B inputs.
+    (* io_buffer_type = "none" *) output logic[0:0]                            m_axi_ocm_awid,
+    (* io_buffer_type = "none" *) output logic[63:0]                           m_axi_ocm_awaddr,
+    (* io_buffer_type = "none" *) output logic[7:0]                            m_axi_ocm_awlen,
+    (* io_buffer_type = "none" *) output logic[2:0]                            m_axi_ocm_awsize,
+    (* io_buffer_type = "none" *) output logic[1:0]                            m_axi_ocm_awburst,
+    (* io_buffer_type = "none" *) output logic[0:0]                            m_axi_ocm_awlock,
+    (* io_buffer_type = "none" *) output logic[3:0]                            m_axi_ocm_awcache,
+    (* io_buffer_type = "none" *) output logic[2:0]                            m_axi_ocm_awprot,
+    (* io_buffer_type = "none" *) output logic[3:0]                            m_axi_ocm_awqos,
+    (* io_buffer_type = "none" *) output logic[3:0]                            m_axi_ocm_awregion,
+    (* io_buffer_type = "none" *) output logic                                 m_axi_ocm_awvalid,
+    (* io_buffer_type = "none" *) input  logic                                 m_axi_ocm_awready,
+    (* io_buffer_type = "none" *) output logic[31:0]                           m_axi_ocm_wdata,
+    (* io_buffer_type = "none" *) output logic[3:0]                            m_axi_ocm_wstrb,
+    (* io_buffer_type = "none" *) output logic                                 m_axi_ocm_wlast,
+    (* io_buffer_type = "none" *) output logic                                 m_axi_ocm_wvalid,
+    (* io_buffer_type = "none" *) input  logic                                 m_axi_ocm_wready,
+    (* io_buffer_type = "none" *) input  logic[0:0]                            m_axi_ocm_bid,
+    (* io_buffer_type = "none" *) input  logic[1:0]                            m_axi_ocm_bresp,
+    (* io_buffer_type = "none" *) input  logic                                 m_axi_ocm_bvalid,
+    (* io_buffer_type = "none" *) output logic                                 m_axi_ocm_bready,
+    (* io_buffer_type = "none" *) output logic[0:0]                            m_axi_ocm_arid,
+    (* io_buffer_type = "none" *) output logic[63:0]                           m_axi_ocm_araddr,
+    (* io_buffer_type = "none" *) output logic[7:0]                            m_axi_ocm_arlen,
+    (* io_buffer_type = "none" *) output logic[2:0]                            m_axi_ocm_arsize,
+    (* io_buffer_type = "none" *) output logic[1:0]                            m_axi_ocm_arburst,
+    (* io_buffer_type = "none" *) output logic[0:0]                            m_axi_ocm_arlock,
+    (* io_buffer_type = "none" *) output logic[3:0]                            m_axi_ocm_arcache,
+    (* io_buffer_type = "none" *) output logic[2:0]                            m_axi_ocm_arprot,
+    (* io_buffer_type = "none" *) output logic[3:0]                            m_axi_ocm_arqos,
+    (* io_buffer_type = "none" *) output logic[3:0]                            m_axi_ocm_arregion,
+    (* io_buffer_type = "none" *) output logic                                 m_axi_ocm_arvalid,
+    (* io_buffer_type = "none" *) input  logic                                 m_axi_ocm_arready,
+    (* io_buffer_type = "none" *) input  logic[0:0]                            m_axi_ocm_rid,
+    (* io_buffer_type = "none" *) input  logic[31:0]                           m_axi_ocm_rdata,
+    (* io_buffer_type = "none" *) input  logic[1:0]                            m_axi_ocm_rresp,
+    (* io_buffer_type = "none" *) input  logic                                 m_axi_ocm_rlast,
+    (* io_buffer_type = "none" *) input  logic                                 m_axi_ocm_rvalid,
+    (* io_buffer_type = "none" *) output logic                                 m_axi_ocm_rready,
+    (* io_buffer_type = "none" *) output logic                                 ocm_irq,
+{% endif %}
+
     // Clock and reset
     (* io_buffer_type = "none" *) input  logic                                aclk,
     (* io_buffer_type = "none" *) input  logic[0:0]                           aresetn
 );
 
 {% if cnfg.flow == 'user' %}
+
+    //
+    // RESET
+    //
+    // Register the shell reset inside the partition. The shell drives it from
+    // outside the locked boundary, where it cannot be replicated, so every
+    // reset in the application would otherwise hang on one long net.
+    logic aresetn_q = 1'b0;
+    (* max_fanout = 256 *) logic aresetn_user = 1'b0;
+    always_ff @(posedge aclk) begin
+        aresetn_q    <= aresetn;
+        aresetn_user <= aresetn_q;
+    end
 
     // 
     // INTERFACE CONV.
@@ -329,6 +446,52 @@ module design_user_wrapper_{{ c_reg }} (
     assign axi_ctrl_rresp                       = axi_ctrl_user.rresp;
     assign axi_ctrl_rvalid                      = axi_ctrl_user.rvalid;
     assign axi_ctrl_wready                      = axi_ctrl_user.wready;
+
+{% if cnfg.en_amc and c_reg == 0 %}
+    // OCM mailbox master: bundle flat ports <-> interface (vFPGA is master)
+    AXI4 #(.AXI4_DATA_BITS(32), .AXI4_ADDR_BITS(64), .AXI4_ID_BITS(1)) m_axi_ocm_user(.*);
+    // master-driven (interface -> flat outputs)
+    assign m_axi_ocm_awid       = m_axi_ocm_user.awid;
+    assign m_axi_ocm_awaddr     = m_axi_ocm_user.awaddr;
+    assign m_axi_ocm_awlen      = m_axi_ocm_user.awlen;
+    assign m_axi_ocm_awsize     = m_axi_ocm_user.awsize;
+    assign m_axi_ocm_awburst    = m_axi_ocm_user.awburst;
+    assign m_axi_ocm_awlock     = m_axi_ocm_user.awlock;
+    assign m_axi_ocm_awcache    = m_axi_ocm_user.awcache;
+    assign m_axi_ocm_awprot     = m_axi_ocm_user.awprot;
+    assign m_axi_ocm_awqos      = m_axi_ocm_user.awqos;
+    assign m_axi_ocm_awregion   = m_axi_ocm_user.awregion;
+    assign m_axi_ocm_awvalid    = m_axi_ocm_user.awvalid;
+    assign m_axi_ocm_wdata      = m_axi_ocm_user.wdata;
+    assign m_axi_ocm_wstrb      = m_axi_ocm_user.wstrb;
+    assign m_axi_ocm_wlast      = m_axi_ocm_user.wlast;
+    assign m_axi_ocm_wvalid     = m_axi_ocm_user.wvalid;
+    assign m_axi_ocm_bready     = m_axi_ocm_user.bready;
+    assign m_axi_ocm_arid       = m_axi_ocm_user.arid;
+    assign m_axi_ocm_araddr     = m_axi_ocm_user.araddr;
+    assign m_axi_ocm_arlen      = m_axi_ocm_user.arlen;
+    assign m_axi_ocm_arsize     = m_axi_ocm_user.arsize;
+    assign m_axi_ocm_arburst    = m_axi_ocm_user.arburst;
+    assign m_axi_ocm_arlock     = m_axi_ocm_user.arlock;
+    assign m_axi_ocm_arcache    = m_axi_ocm_user.arcache;
+    assign m_axi_ocm_arprot     = m_axi_ocm_user.arprot;
+    assign m_axi_ocm_arqos      = m_axi_ocm_user.arqos;
+    assign m_axi_ocm_arregion   = m_axi_ocm_user.arregion;
+    assign m_axi_ocm_arvalid    = m_axi_ocm_user.arvalid;
+    assign m_axi_ocm_rready     = m_axi_ocm_user.rready;
+    // slave-driven (flat inputs -> interface)
+    assign m_axi_ocm_user.awready = m_axi_ocm_awready;
+    assign m_axi_ocm_user.wready  = m_axi_ocm_wready;
+    assign m_axi_ocm_user.bid     = m_axi_ocm_bid;
+    assign m_axi_ocm_user.bresp   = m_axi_ocm_bresp;
+    assign m_axi_ocm_user.bvalid  = m_axi_ocm_bvalid;
+    assign m_axi_ocm_user.arready = m_axi_ocm_arready;
+    assign m_axi_ocm_user.rid     = m_axi_ocm_rid;
+    assign m_axi_ocm_user.rdata   = m_axi_ocm_rdata;
+    assign m_axi_ocm_user.rresp   = m_axi_ocm_rresp;
+    assign m_axi_ocm_user.rlast   = m_axi_ocm_rlast;
+    assign m_axi_ocm_user.rvalid  = m_axi_ocm_rvalid;
+{% endif %}
 
     // Notify
     metaIntf #(.STYPE(irq_not_t)) notify (.*);
@@ -522,6 +685,30 @@ module design_user_wrapper_{{ c_reg }} (
 
 {% endfor %}
 {% endif %}
+{% if cnfg.en_p2p %}
+    // Inter-vFPGA AXI-Stream P2P — MVP tie-off implementation
+    //
+    // In this first cut the p2p interfaces are NOT passed to user_logic — they
+    // are wired directly at the wrapper module ports. Send is tied to idle
+    // (tvalid=0), recv is tied to always-ready (tready=1, incoming data
+    // discarded). The transport (Stage 2: axis_to_mm/mm_to_axis bridges over
+    // the hardened NoC) is present but carries no traffic here.
+    //
+    // To make a vFPGA actually drive/consume P2P, replace the tie-off below
+    // with a pass-through to user_logic (add axis_p2p_send/recv ports to your
+    // vfpga_top.svh and route them into inst_user_c*_*'s port map). Drive
+    // axis_p2p_send_tdest with the target vFPGA id (0..N_REGIONS-1).
+
+    // send: master out — idle
+    assign axis_p2p_send_tvalid                 = 1'b0;
+    assign axis_p2p_send_tdata                  = '0;
+    assign axis_p2p_send_tkeep                  = '0;
+    assign axis_p2p_send_tlast                  = 1'b0;
+    assign axis_p2p_send_tdest                  = '0;
+
+    // recv: slave in — always accept (discard)
+    assign axis_p2p_recv_tready                 = 1'b1;
+{% endif %}
 {% if cnfg.en_rdma %}
     AXI4S axis_rdma_sink (.*);
     AXI4S axis_rdma_sink_int (.*);
@@ -592,65 +779,99 @@ module design_user_wrapper_{{ c_reg }} (
     assign filter_config.valid       = filter_config_valid;
 {% endif %}
 
+{% if ( cnfg.en_net_raw and ( cnfg.net_raw_vfpga_id == c_reg ) ) %}
+    AXI4S #(.AXI4S_DATA_BITS(AXI_NET_BITS)) axis_net_raw_rx (.*);
+    AXI4S #(.AXI4S_DATA_BITS(AXI_NET_BITS)) axis_net_raw_tx (.*);
+
+    assign axis_net_raw_rx.tdata     = net_raw_rx_tdata;
+    assign axis_net_raw_rx.tkeep     = net_raw_rx_tkeep;
+    assign axis_net_raw_rx.tlast     = net_raw_rx_tlast;
+    assign axis_net_raw_rx.tvalid    = net_raw_rx_tvalid;
+    assign net_raw_rx_tready         = axis_net_raw_rx.tready;
+
+    assign net_raw_tx_tdata          = axis_net_raw_tx.tdata;
+    assign net_raw_tx_tkeep          = axis_net_raw_tx.tkeep;
+    assign net_raw_tx_tlast          = axis_net_raw_tx.tlast;
+    assign net_raw_tx_tvalid         = axis_net_raw_tx.tvalid;
+    assign axis_net_raw_tx.tready    = net_raw_tx_tready;
+{% endif %}
+
+{% if cnfg.en_aurora_1 and c_reg == 0 %}
+    AXI4S #(.AXI4S_DATA_BITS(256)) axis_aurora_rx (.*);
+    AXI4S #(.AXI4S_DATA_BITS(256)) axis_aurora_tx (.*);
+
+    assign axis_aurora_rx.tdata      = aurora_rx_tdata;
+    assign axis_aurora_rx.tkeep      = aurora_rx_tkeep;
+    assign axis_aurora_rx.tlast      = aurora_rx_tlast;
+    assign axis_aurora_rx.tvalid     = aurora_rx_tvalid;
+    assign aurora_rx_tready          = axis_aurora_rx.tready;
+
+    assign aurora_tx_tdata           = axis_aurora_tx.tdata;
+    assign aurora_tx_tkeep           = axis_aurora_tx.tkeep;
+    assign aurora_tx_tlast           = axis_aurora_tx.tlast;
+    assign aurora_tx_tvalid          = axis_aurora_tx.tvalid;
+    assign axis_aurora_tx.tready     = aurora_tx_tready;
+{% endif %}
+
 {% if cnfg.en_user_reg %}
     // 
     // REG STAGE
     //
 
     // AXIL
-    axil_reg inst_reg_ctrl (.aclk(aclk), .aresetn(aresetn), .s_axi(axi_ctrl_user), .m_axi(axi_ctrl_user_int));
+    axil_reg inst_reg_ctrl (.aclk(aclk), .aresetn(aresetn_user), .s_axi(axi_ctrl_user), .m_axi(axi_ctrl_user_int));
 
     // Notify
-    meta_reg #(.DATA_BITS($bits(irq_not_t)) inst_reg_not (.aclk(aclk), .aresetn(aresetn), .s_meta(notify_int), .m_meta(notify));
+    meta_reg #(.DATA_BITS($bits(irq_not_t)) inst_reg_not (.aclk(aclk), .aresetn(aresetn_user), .s_meta(notify_int), .m_meta(notify));
 
     // Host request
-    meta_reg #(.DATA_BITS($bits(dreq_t))) inst_reg_host (.aclk(aclk), .aresetn(aresetn), .s_meta(host_sq), .m_meta(host_sq_int));
+    meta_reg #(.DATA_BITS($bits(dreq_t))) inst_reg_host (.aclk(aclk), .aresetn(aresetn_user), .s_meta(host_sq), .m_meta(host_sq_int));
 
     // Bypass
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_bpss_rd (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_rd_req_int), .m_meta(bpss_rd_req));
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_bpss_wr (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_wr_req_int), .m_meta(bpss_wr_req));
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_cq_bpss_rd  (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_rd_cq), .m_meta(bpss_rd_cq_int));
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_cq_bpss_wr  (.aclk(aclk), .aresetn(aresetn), .s_meta(bpss_wr_cq), .m_meta(bpss_wr_cq_int));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_bpss_rd (.aclk(aclk), .aresetn(aresetn_user), .s_meta(bpss_rd_req_int), .m_meta(bpss_rd_req));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_bpss_wr (.aclk(aclk), .aresetn(aresetn_user), .s_meta(bpss_wr_req_int), .m_meta(bpss_wr_req));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_cq_bpss_rd  (.aclk(aclk), .aresetn(aresetn_user), .s_meta(bpss_rd_cq), .m_meta(bpss_rd_cq_int));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_cq_bpss_wr  (.aclk(aclk), .aresetn(aresetn_user), .s_meta(bpss_wr_cq), .m_meta(bpss_wr_cq_int));
 
 {% if cnfg.en_rdma %}
     // RDMA desc
-    meta_reg #(.DATA_BITS($bits(dreq_t)) inst_reg_rdma_sq (.aclk(aclk), .aresetn(aresetn), .s_meta(rdma_sq_int), .m_meta(rdma_sq));
-    meta_reg #(.DATA_BITS($bits(ack_t)) inst_reg_rdma_cq (.aclk(aclk), .aresetn(aresetn), .s_meta(rdma_cq), .m_meta(rdma_cq_int));
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_rdma_rq_rd (.aclk(aclk), .aresetn(aresetn), .s_meta(rdma_rq_rd), .m_meta(rdma_rq_rd_int));
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_rdma_rq_wr (.aclk(aclk), .aresetn(aresetn), .s_meta(rdma_rq_wr), .m_meta(rdma_rq_wr_int));
+    meta_reg #(.DATA_BITS($bits(dreq_t)) inst_reg_rdma_sq (.aclk(aclk), .aresetn(aresetn_user), .s_meta(rdma_sq_int), .m_meta(rdma_sq));
+    meta_reg #(.DATA_BITS($bits(ack_t)) inst_reg_rdma_cq (.aclk(aclk), .aresetn(aresetn_user), .s_meta(rdma_cq), .m_meta(rdma_cq_int));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_rdma_rq_rd (.aclk(aclk), .aresetn(aresetn_user), .s_meta(rdma_rq_rd), .m_meta(rdma_rq_rd_int));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_rdma_rq_wr (.aclk(aclk), .aresetn(aresetn_user), .s_meta(rdma_rq_wr), .m_meta(rdma_rq_wr_int));
 
 {% endif %}
 {% if cnfg.en_tcp %}
     // TCP desc
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_tcp_sq (.aclk(aclk), .aresetn(aresetn), .s_meta(tcp_sq_int), .m_meta(tcp_sq));
-    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_tcp_rq (.aclk(aclk), .aresetn(aresetn), .s_meta(tcp_rq), .m_meta(tcp_rq_int));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_tcp_sq (.aclk(aclk), .aresetn(aresetn_user), .s_meta(tcp_sq_int), .m_meta(tcp_sq));
+    meta_reg #(.DATA_BITS($bits(req_t)) inst_reg_tcp_rq (.aclk(aclk), .aresetn(aresetn_user), .s_meta(tcp_rq), .m_meta(tcp_rq_int));
 
 {% endif %}
 {% if cnfg.en_strm %}
     // AXIS host
-    axis_reg inst_reg_axis_host_sink (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_host_sink), .m_axis(axis_host_sink_int));
-    axis_reg inst_reg_axis_host_src  (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_host_src_int), .m_axis(axis_host_src));
+    axis_reg inst_reg_axis_host_sink (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_host_sink), .m_axis(axis_host_sink_int));
+    axis_reg inst_reg_axis_host_src  (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_host_src_int), .m_axis(axis_host_src));
 
 {% endif %}
 {% if cnfg.en_mem %}
     // AXIS card
 {% for i in range(0, cnfg.n_card_axi) %} 
-    axis_reg inst_reg_axis_card_sink (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_card_sink[{{ i }}]), .m_axis(axis_card_sink_int[{{ i }}]));
-    axis_reg inst_reg_axis_card_src  (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_card_src_int[{{ i }}]), .m_axis(axis_card_src[{{ i }}]));
+    axis_reg inst_reg_axis_card_sink (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_card_sink[{{ i }}]), .m_axis(axis_card_sink_int[{{ i }}]));
+    axis_reg inst_reg_axis_card_src  (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_card_src_int[{{ i }}]), .m_axis(axis_card_src[{{ i }}]));
 {% endfor %}
 
 {% endif %}
 {% if cnfg.en_rdma %}
     // AXIS rdma
-    axis_reg inst_reg_axis_rdma_sink (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_rdma_sink), .m_axis(axis_rdma_sink_int));
-    axis_reg inst_reg_axis_rdma_src_req  (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_rdma_src_req_int), .m_axis(axis_rdma_src_req));
-    axis_reg inst_reg_axis_rdma_src_rsp  (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_rdma_src_rsp_int), .m_axis(axis_rdma_src_rsp));
+    axis_reg inst_reg_axis_rdma_sink (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_rdma_sink), .m_axis(axis_rdma_sink_int));
+    axis_reg inst_reg_axis_rdma_src_req  (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_rdma_src_req_int), .m_axis(axis_rdma_src_req));
+    axis_reg inst_reg_axis_rdma_src_rsp  (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_rdma_src_rsp_int), .m_axis(axis_rdma_src_rsp));
 
 {% endif %}
 {% if cnfg.en_tcp %}
     // AXIS tcp
-    axis_reg inst_reg_axis_tcp_sink (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_tcp_sink), .m_axis(axis_tcp_sink_int));
-    axis_reg inst_reg_axis_tcp_src  (.aclk(aclk), .aresetn(aresetn), .s_axis(axis_tcp_src_int), .m_axis(axis_tcp_src));
+    axis_reg inst_reg_axis_tcp_sink (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_tcp_sink), .m_axis(axis_tcp_sink_int));
+    axis_reg inst_reg_axis_tcp_src  (.aclk(aclk), .aresetn(aresetn_user), .s_axis(axis_tcp_src_int), .m_axis(axis_tcp_src));
 
 {% endif %}
 
@@ -695,7 +916,7 @@ module design_user_wrapper_{{ c_reg }} (
     // Keep the partition output registered after the application-side mux.
     // State belongs to the RP and is reset/replaced with that application.
     (* DONT_TOUCH = "true" *) axis_reg inst_reg_axis_host_src (
-        .aclk(aclk), .aresetn(aresetn),
+        .aclk(aclk), .aresetn(aresetn_user),
         .s_axis(axis_host_src_int), .m_axis(axis_host_src)
     );
 {% else %}
@@ -763,7 +984,7 @@ module design_user_wrapper_{{ c_reg }} (
         .host_remote_wr(host_remote_sq_wr),
 {% endif %}
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
     // User request mux
@@ -779,13 +1000,13 @@ module design_user_wrapper_{{ c_reg }} (
         .user_remote_wr(user_remote_sq_wr),
 {% endif %}
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
     // Host user arbiters
     req_arb_2_1 inst_arb_local_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req_0(user_local_sq_rd),
         .s_req_1(host_local_sq_rd),
         .m_req(local_sq_rd)
@@ -793,7 +1014,7 @@ module design_user_wrapper_{{ c_reg }} (
 
     req_arb_2_1 inst_arb_local_wr (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req_0(user_local_sq_wr),
         .s_req_1(host_local_sq_wr),
         .m_req(local_sq_wr)
@@ -802,7 +1023,7 @@ module design_user_wrapper_{{ c_reg }} (
 {% if cnfg.en_net %}
     dreq_arb_2_1 inst_arb_remote_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req_0(user_remote_sq_rd),
         .s_req_1(host_remote_sq_rd),
         .m_req(remote_sq_rd)
@@ -810,7 +1031,7 @@ module design_user_wrapper_{{ c_reg }} (
 
     dreq_arb_2_1 inst_arb_remote_wr (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req_0(user_remote_sq_wr),
         .s_req_1(host_remote_sq_wr),
         .m_req(remote_sq_wr)
@@ -820,6 +1041,11 @@ module design_user_wrapper_{{ c_reg }} (
     //
     // Local credits
     // 
+    // With en_user_host_forward a resident dynamic service owns host-stream
+    // flow control: host requests are still queued and split at PMTU_HOST,
+    // but the streams pass without per-vFPGA credits.
+{% set host_rd_module = 'local_forward_host_rd' if cnfg.en_user_host_forward else 'local_credits_host_rd' %}
+{% set host_wr_module = 'local_forward_host_wr' if cnfg.en_user_host_forward else 'local_credits_host_wr' %}
     metaIntf #(.STYPE(req_t)) local_sq_rd_host (.*);
     metaIntf #(.STYPE(req_t)) local_sq_rd_card (.*);
     metaIntf #(.STYPE(req_t)) local_sq_wr_host (.*);
@@ -841,7 +1067,7 @@ module design_user_wrapper_{{ c_reg }} (
         .m_req_0(local_sq_rd_host),
         .m_req_1(local_sq_rd_card),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
     req_mux_stream_1_2 inst_stream_mux_wr (
@@ -849,25 +1075,25 @@ module design_user_wrapper_{{ c_reg }} (
         .m_req_0(local_sq_wr_host),
         .m_req_1(local_sq_wr_card),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
-    local_credits_host_rd #(
+    {{ host_rd_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_rd_host),
         .m_req(local_cred_rd_host),
         .s_axis(axis_host_sink_int),
         .m_axis(axis_host_recv_int)
     );
 
-    local_credits_host_wr #(
+    {{ host_wr_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_wr (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_wr_host),
         .m_req(local_cred_wr_host),
         .s_axis(axis_host_send_int),
@@ -878,7 +1104,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_CARD_AXI)
     ) inst_local_credits_card_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_rd_card),
         .m_req(local_cred_rd_card),
         .s_axis(axis_card_sink_int),
@@ -889,7 +1115,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_CARD_AXI)  
     ) inst_local_credits_card_wr (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_wr_card),
         .m_req(local_cred_wr_card),
         .s_axis(axis_card_send_int),
@@ -901,7 +1127,7 @@ module design_user_wrapper_{{ c_reg }} (
         .s_req_1(local_cred_rd_card),
         .m_req(bpss_rd_req_int),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
     req_arb_2_1 inst_stream_arb_wr (
@@ -909,29 +1135,29 @@ module design_user_wrapper_{{ c_reg }} (
         .s_req_1(local_cred_wr_card),
         .m_req(bpss_wr_req_int),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
 {% elif cnfg.en_strm %}
     `META_ASSIGN(local_sq_rd, local_sq_rd_host)
     `META_ASSIGN(local_sq_wr, local_sq_wr_host)
 
-    local_credits_host_rd #(
+    {{ host_rd_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_rd_host),
         .m_req(local_cred_rd_host),
         .s_axis(axis_host_sink_int),
         .m_axis(axis_host_recv_int)
     );
 
-    local_credits_host_wr #(
+    {{ host_wr_module }} #(
         .N_DESTS(N_STRM_AXI)
     ) inst_local_credits_host_wr (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_wr_host),
         .m_req(local_cred_wr_host),
         .s_axis(axis_host_send_int),
@@ -949,7 +1175,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_CARD_AXI)
     ) inst_local_credits_card_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_rd_card),
         .m_req(local_cred_rd_card),
         .s_axis(axis_card_sink_int),
@@ -960,7 +1186,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_CARD_AXI)
     ) inst_local_credits_card_wr (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(local_sq_wr_card),
         .m_req(local_cred_wr_card),
         .s_axis(axis_card_send_int),
@@ -1008,14 +1234,14 @@ module design_user_wrapper_{{ c_reg }} (
         .m_req_0(remote_sq_wr_rdma),
         .m_req_2(remote_sq_wr_tcp),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
     remote_credits_rd #(
         .N_DESTS(N_RDMA_AXI)  
     ) inst_remote_credits_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(remote_sq_rd),
         .m_req(remote_cred_rd_rdma),
         .s_rq(rdma_rq_wr_int),
@@ -1029,7 +1255,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_RDMA_AXI)  
     ) inst_remote_credits_wr_rdma (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(remote_sq_wr_rdma),
         .m_req(remote_cred_wr_rdma),
         .s_axis(axis_rdma_send_req_int),
@@ -1040,7 +1266,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_RDMA_AXI)
     ) inst_remote_resp_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_rq(rdma_rq_rd),
         .m_rq(user_rq_rd_int),
         .s_axis(axis_rdma_send_rsp_int),
@@ -1052,14 +1278,14 @@ module design_user_wrapper_{{ c_reg }} (
         .s_req_1(remote_cred_wr_rdma),
         .m_req(rdma_sq_int),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
     remote_credits_wr_tcp #(
         .N_DESTS(N_TCP_AXI)  
     ) inst_remote_credits_wr_tcp (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(remote_sq_wr_tcp),
         .m_req(tcp_sq_int),
         .s_axis(axis_tcp_send_int),
@@ -1072,7 +1298,7 @@ module design_user_wrapper_{{ c_reg }} (
         .s_axis(axis_tcp_sink_int),
         .m_axis(axis_tcp_recv_int),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
     req_arb_2_1 inst_rq_arbiter (
@@ -1080,7 +1306,7 @@ module design_user_wrapper_{{ c_reg }} (
         .s_req_1(tcp_rq_wr_int),
         .m_req(user_rq_wr_int),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
 {% elif cnfg.en_rdma %}
@@ -1090,7 +1316,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_RDMA_AXI)  
     ) inst_remote_credits_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(remote_sq_rd),
         .m_req(remote_cred_rd_rdma),
         .s_rq(rdma_rq_wr_int),
@@ -1105,7 +1331,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_RDMA_AXI)  
     ) inst_remote_credits_wr_rdma (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(remote_sq_wr_rdma),
         .m_req(remote_cred_wr_rdma),
         .s_axis(axis_rdma_send_req_int),
@@ -1116,7 +1342,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_RDMA_AXI)
     ) inst_remote_resp_rd (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_rq(rdma_rq_rd),
         .m_rq(user_rq_rd_int),
         .s_axis(axis_rdma_send_rsp_int),
@@ -1128,7 +1354,7 @@ module design_user_wrapper_{{ c_reg }} (
         .s_req_1(remote_cred_wr_rdma),
         .m_req(rdma_sq_int),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
 {% elif cnfg.en_tcp %}
@@ -1139,7 +1365,7 @@ module design_user_wrapper_{{ c_reg }} (
         .N_DESTS(N_TCP_AXI)  
     ) inst_remote_credits_wr_tcp (
         .aclk(aclk),
-        .aresetn(aresetn),
+        .aresetn(aresetn_user),
         .s_req(remote_sq_wr_tcp),
         .m_req(tcp_sq_int),
         .s_axis(axis_tcp_send_int),
@@ -1152,7 +1378,7 @@ module design_user_wrapper_{{ c_reg }} (
         .s_axis(axis_tcp_sink_int),
         .m_axis(axis_tcp_recv_int),
         .aclk(aclk),
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
     `META_ASSIGN(tcp_rq_wr_int, user_rq_wr_int)
 
@@ -1174,7 +1400,7 @@ module design_user_wrapper_{{ c_reg }} (
         .m_cq_rd(user_cq_rd_int),
         .m_cq_wr(user_cq_wr_int),
         .aclk(aclk),                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        
-        .aresetn(aresetn)
+        .aresetn(aresetn_user)
     );
 
 {% else %}
@@ -1228,8 +1454,30 @@ module design_user_wrapper_{{ c_reg }} (
         .axis_tx_sniffer(tx_sniffer),
         .filter_config(filter_config),
     {% endif %}
+    {% if ( cnfg.en_net_raw and ( cnfg.net_raw_vfpga_id == c_reg ) ) %}
+        .axis_net_raw_rx(axis_net_raw_rx),
+        .axis_net_raw_tx(axis_net_raw_tx),
+        .mac_status(mac_status),
+        .mac_reg_req(mac_reg_req),
+        .mac_reg_wr(mac_reg_wr),
+        .mac_reg_addr(mac_reg_addr),
+        .mac_reg_wdata(mac_reg_wdata),
+        .mac_reg_rsp(mac_reg_rsp),
+        .mac_reg_rdata(mac_reg_rdata),
+        .mac_reg_resp(mac_reg_resp),
+    {% endif %}
+    {% if cnfg.en_aurora_1 and c_reg == 0 %}
+        .axis_aurora_rx(axis_aurora_rx),
+        .axis_aurora_tx(axis_aurora_tx),
+        .aurora_channel_up(aurora_channel_up),
+        .aurora_lane_up(aurora_lane_up),
+    {% endif %}
+    {% if cnfg.en_amc and c_reg == 0 %}
+        .m_axi_ocm(m_axi_ocm_user),
+        .ocm_irq(ocm_irq),
+    {% endif %}
         .aclk(aclk),
-	    .aresetn(aresetn)
+	    .aresetn(aresetn_user)
 	);
 
     //
@@ -1251,49 +1499,108 @@ module design_user_wrapper_{{ c_reg }} (
         .S_BSCAN_tms(S_BSCAN_tms),
         .S_BSCAN_update(S_BSCAN_update)
     );
-    {% elif cnfg.fpga_arch == 'versal' and cnfg.en_pr %}  
+    {% elif cnfg.fpga_arch == 'versal' and cnfg.en_pr %}
+    // Register the debug reset inside the partition for the same reason as
+    // aresetn. It resets every debug core of the application.
+    logic dresetn_q = 1'b0;
+    (* max_fanout = 256 *) logic dresetn_user = 1'b0;
+    always_ff @(posedge dclk) begin
+        dresetn_q    <= dresetn;
+        dresetn_user <= dresetn_q;
+    end
+
+    // Each region has an independently routed debug slave. A registered AXI
+    // boundary inside the region keeps the hub off the region interface, so
+    // the hub may be placed anywhere in the region (+1 cycle per channel).
+    AXI4 #(.AXI4_ADDR_BITS(64), .AXI4_DATA_BITS(128), .AXI4_ID_BITS(2)) debug_hub_in (.aclk(dclk));
+    AXI4 #(.AXI4_ADDR_BITS(64), .AXI4_DATA_BITS(128), .AXI4_ID_BITS(2)) debug_hub_local (.aclk(dclk));
+    assign debug_hub_in.araddr = s_axi_debug_hub_araddr;
+    assign debug_hub_in.arburst = s_axi_debug_hub_arburst;
+    assign debug_hub_in.arcache = s_axi_debug_hub_arcache;
+    assign debug_hub_in.arid = s_axi_debug_hub_arid;
+    assign debug_hub_in.arlen = s_axi_debug_hub_arlen;
+    assign debug_hub_in.arlock = s_axi_debug_hub_arlock;
+    assign debug_hub_in.arprot = s_axi_debug_hub_arprot;
+    assign debug_hub_in.arqos = s_axi_debug_hub_arqos;
+    assign debug_hub_in.arregion = s_axi_debug_hub_arregion;
+    assign debug_hub_in.arsize = s_axi_debug_hub_arsize;
+    assign s_axi_debug_hub_arready = debug_hub_in.arready;
+    assign debug_hub_in.arvalid = s_axi_debug_hub_arvalid;
+    assign debug_hub_in.awaddr = s_axi_debug_hub_awaddr;
+    assign debug_hub_in.awburst = s_axi_debug_hub_awburst;
+    assign debug_hub_in.awcache = s_axi_debug_hub_awcache;
+    assign debug_hub_in.awid = s_axi_debug_hub_awid;
+    assign debug_hub_in.awlen = s_axi_debug_hub_awlen;
+    assign debug_hub_in.awlock = s_axi_debug_hub_awlock;
+    assign debug_hub_in.awprot = s_axi_debug_hub_awprot;
+    assign debug_hub_in.awqos = s_axi_debug_hub_awqos;
+    assign debug_hub_in.awregion = s_axi_debug_hub_awregion;
+    assign debug_hub_in.awsize = s_axi_debug_hub_awsize;
+    assign s_axi_debug_hub_awready = debug_hub_in.awready;
+    assign debug_hub_in.awvalid = s_axi_debug_hub_awvalid;
+    assign s_axi_debug_hub_rdata = debug_hub_in.rdata;
+    assign s_axi_debug_hub_rid = debug_hub_in.rid;
+    assign s_axi_debug_hub_rlast = debug_hub_in.rlast;
+    assign s_axi_debug_hub_rresp = debug_hub_in.rresp;
+    assign debug_hub_in.rready = s_axi_debug_hub_rready;
+    assign s_axi_debug_hub_rvalid = debug_hub_in.rvalid;
+    assign debug_hub_in.wdata = s_axi_debug_hub_wdata;
+    assign debug_hub_in.wlast = s_axi_debug_hub_wlast;
+    assign debug_hub_in.wstrb = s_axi_debug_hub_wstrb;
+    assign s_axi_debug_hub_wready = debug_hub_in.wready;
+    assign debug_hub_in.wvalid = s_axi_debug_hub_wvalid;
+    assign s_axi_debug_hub_bid = debug_hub_in.bid;
+    assign s_axi_debug_hub_bresp = debug_hub_in.bresp;
+    assign debug_hub_in.bready = s_axi_debug_hub_bready;
+    assign s_axi_debug_hub_bvalid = debug_hub_in.bvalid;
+
+    (* keep_hierarchy = "yes" *)
+    axi_buffer #(.REGISTER_RESPONSES(1'b1)) inst_debug_hub_boundary (
+        .aclk(dclk), .aresetn(dresetn_user), .s_axi(debug_hub_in), .m_axi(debug_hub_local)
+    );
+
     debug_hub_user inst_debug_hub_user (
         .dclk(dclk),
-        .dresetn(dresetn),
-        .axi_debug_hub_araddr(s_axi_debug_hub_araddr),
-        .axi_debug_hub_arburst(s_axi_debug_hub_arburst),
-        .axi_debug_hub_arcache(s_axi_debug_hub_arcache),
-        .axi_debug_hub_arid(s_axi_debug_hub_arid),
-        .axi_debug_hub_arlen(s_axi_debug_hub_arlen),
-        .axi_debug_hub_arlock(s_axi_debug_hub_arlock),
-        .axi_debug_hub_arprot(s_axi_debug_hub_arprot),
-        .axi_debug_hub_arqos(s_axi_debug_hub_arqos),
-        .axi_debug_hub_arregion(s_axi_debug_hub_arregion),
-        .axi_debug_hub_arsize(s_axi_debug_hub_arsize),
-        .axi_debug_hub_arready(s_axi_debug_hub_arready),
-        .axi_debug_hub_arvalid(s_axi_debug_hub_arvalid),
-        .axi_debug_hub_awaddr(s_axi_debug_hub_awaddr),
-        .axi_debug_hub_awburst(s_axi_debug_hub_awburst),
-        .axi_debug_hub_awcache(s_axi_debug_hub_awcache),
-        .axi_debug_hub_awid(s_axi_debug_hub_awid),
-        .axi_debug_hub_awlen(s_axi_debug_hub_awlen),
-        .axi_debug_hub_awlock(s_axi_debug_hub_awlock),
-        .axi_debug_hub_awprot(s_axi_debug_hub_awprot),
-        .axi_debug_hub_awqos(s_axi_debug_hub_awqos),
-        .axi_debug_hub_awregion(s_axi_debug_hub_awregion),
-        .axi_debug_hub_awsize(s_axi_debug_hub_awsize),
-        .axi_debug_hub_awready(s_axi_debug_hub_awready),
-        .axi_debug_hub_awvalid(s_axi_debug_hub_awvalid),
-        .axi_debug_hub_rdata(s_axi_debug_hub_rdata),
-        .axi_debug_hub_rid(s_axi_debug_hub_rid),
-        .axi_debug_hub_rlast(s_axi_debug_hub_rlast),
-        .axi_debug_hub_rresp(s_axi_debug_hub_rresp),
-        .axi_debug_hub_rready(s_axi_debug_hub_rready),
-        .axi_debug_hub_rvalid(s_axi_debug_hub_rvalid),
-        .axi_debug_hub_wdata(s_axi_debug_hub_wdata),
-        .axi_debug_hub_wlast(s_axi_debug_hub_wlast),
-        .axi_debug_hub_wstrb(s_axi_debug_hub_wstrb),
-        .axi_debug_hub_wready(s_axi_debug_hub_wready),
-        .axi_debug_hub_wvalid(s_axi_debug_hub_wvalid),
-        .axi_debug_hub_bid(s_axi_debug_hub_bid),
-        .axi_debug_hub_bresp(s_axi_debug_hub_bresp),
-        .axi_debug_hub_bready(s_axi_debug_hub_bready),
-        .axi_debug_hub_bvalid(s_axi_debug_hub_bvalid)
+        .dresetn(dresetn_user),
+        .axi_debug_hub_araddr(debug_hub_local.araddr),
+        .axi_debug_hub_arburst(debug_hub_local.arburst),
+        .axi_debug_hub_arcache(debug_hub_local.arcache),
+        .axi_debug_hub_arid(debug_hub_local.arid),
+        .axi_debug_hub_arlen(debug_hub_local.arlen),
+        .axi_debug_hub_arlock(debug_hub_local.arlock),
+        .axi_debug_hub_arprot(debug_hub_local.arprot),
+        .axi_debug_hub_arqos(debug_hub_local.arqos),
+        .axi_debug_hub_arregion(debug_hub_local.arregion),
+        .axi_debug_hub_arsize(debug_hub_local.arsize),
+        .axi_debug_hub_arready(debug_hub_local.arready),
+        .axi_debug_hub_arvalid(debug_hub_local.arvalid),
+        .axi_debug_hub_awaddr(debug_hub_local.awaddr),
+        .axi_debug_hub_awburst(debug_hub_local.awburst),
+        .axi_debug_hub_awcache(debug_hub_local.awcache),
+        .axi_debug_hub_awid(debug_hub_local.awid),
+        .axi_debug_hub_awlen(debug_hub_local.awlen),
+        .axi_debug_hub_awlock(debug_hub_local.awlock),
+        .axi_debug_hub_awprot(debug_hub_local.awprot),
+        .axi_debug_hub_awqos(debug_hub_local.awqos),
+        .axi_debug_hub_awregion(debug_hub_local.awregion),
+        .axi_debug_hub_awsize(debug_hub_local.awsize),
+        .axi_debug_hub_awready(debug_hub_local.awready),
+        .axi_debug_hub_awvalid(debug_hub_local.awvalid),
+        .axi_debug_hub_rdata(debug_hub_local.rdata),
+        .axi_debug_hub_rid(debug_hub_local.rid),
+        .axi_debug_hub_rlast(debug_hub_local.rlast),
+        .axi_debug_hub_rresp(debug_hub_local.rresp),
+        .axi_debug_hub_rready(debug_hub_local.rready),
+        .axi_debug_hub_rvalid(debug_hub_local.rvalid),
+        .axi_debug_hub_wdata(debug_hub_local.wdata),
+        .axi_debug_hub_wlast(debug_hub_local.wlast),
+        .axi_debug_hub_wstrb(debug_hub_local.wstrb),
+        .axi_debug_hub_wready(debug_hub_local.wready),
+        .axi_debug_hub_wvalid(debug_hub_local.wvalid),
+        .axi_debug_hub_bid(debug_hub_local.bid),
+        .axi_debug_hub_bresp(debug_hub_local.bresp),
+        .axi_debug_hub_bready(debug_hub_local.bready),
+        .axi_debug_hub_bvalid(debug_hub_local.bvalid)
     );
     {% endif %}
 

@@ -12,7 +12,7 @@ Coyote system requirements:
     
     * **Linux**: For the basic Coyote functionality, Linux >= 5 is sufficient. We have extensively tested Coyote with Linux 5.4, Linux 5.15, Linux 6.2 and Linux 6.8. 
         
-    * **CMake**: *CMake* >= 3.5 with support for *C++17*
+    * **CMake**: *CMake* >= 3.16 with support for *C++17*
     
     * **Vivado/Vitis**: Coyote has to be built with the full Vivado suite, including Vitis HLS. Coyote supports Vivado/Vitis HLS >= 2022.1. On the V80, we recommend using Vivado 2024.2 or newer.
       All network-related Coyote configurations are built using the UltraScale+ Integrated 100G Ethernet Subsystem, for which a valid license must be obtained. 
@@ -23,7 +23,7 @@ Coyote system requirements:
 
 * Hardware:
 
-    * **FPGA**: Coyote currently supports the AMD Alveo U55C, U280, U250, and, more recently, the V80 (though currently without networking).
+    * **FPGA**: Coyote currently supports the AMD Alveo U55C, U280, U250, U200, and, more recently, the V80 (though currently without networking).
     
     * **GPU**: For GPU peer-to-peer (P2P) support, Coyote currently supports AMD Instinct Accelerator cards. We extensively tested P2P functionality on AMD Instinct MI100 and MI210.
 
@@ -95,7 +95,7 @@ To build the hardware, one should provide a configuration via *CMake*. The follo
 
 .. code-block:: cmake
     
-    cmake_minimum_required(VERSION 3.5)
+    cmake_minimum_required(VERSION 3.16)
     project(example_prj)
 
      # Path to Coyote directory
@@ -282,7 +282,7 @@ The driver can be built by running make within the driver directory:
 
 .. note:: Be sure to compile the driver on the target deployment machine.
 
-.. note:: Alveo U55C, U280 and U250 are UltraScale+ devices, and the V80 is a Versal device.
+.. note:: Alveo U55C, U280, U250 and U200 are UltraScale+ devices, and the V80 is a Versal device.
 
 Building the software
 -----------------------
@@ -413,6 +413,21 @@ unchanged. Set ``SIM_EXTERNAL_DYNAMIC_SERVICE=1`` to include the same registered
 module in the host-stream integration simulation. This optional simulation mode
 currently supports one region and one host stream; the aggregate interface has
 no routed ``tid`` sideband.
+
+Each vFPGA wrapper normally applies per-vFPGA host credits: it passes host data
+to its application only for its own read requests and passes application output
+only for its own write requests. A service that moves host traffic between
+regions (for example, data read through vFPGA 0 and processed in region 2)
+breaks that pairing, and the credits then hold the data of every region that
+issued no matching request. Set ``EN_USER_HOST_FORWARD=1`` so that application
+wrappers forward their host streams without credits; host requests are still
+queued and split at ``PMTU_HOST``, and the request output and both host streams
+are registered inside the wrapper (one cycle each), as with credits. The service
+must then provide flow control.
+The option requires an external dynamic service and ``N_STRM_AXI=1``. It only
+changes logic inside the application partition, so the setting is exported with
+the shell, and an application may also enable it against a shell exported
+without it. ``tid`` on the application's host input is zero.
 
 Simulating vFPGAs
 -----------------------

@@ -170,7 +170,13 @@ queue_stream #(
   .data_src(req_que_out.data)
 );
 
-meta_reg #(.DATA_BITS($bits(req_t))) inst_out_reg  (.aclk(aclk), .aresetn(aresetn), .s_meta(m_req_int), .m_meta(m_req));
+// The credit decision drives the first slice's enable; the second slice keeps
+// the first one next to the credit logic and carries the request to the
+// consumer (one extra cycle per request).
+metaIntf #(.STYPE(req_t)) m_req_q (.*);
+
+meta_reg #(.DATA_BITS($bits(req_t))) inst_out_reg  (.aclk(aclk), .aresetn(aresetn), .s_meta(m_req_int), .m_meta(m_req_q));
+meta_reg #(.DATA_BITS($bits(req_t))) inst_out_reg_dst (.aclk(aclk), .aresetn(aresetn), .s_meta(m_req_q), .m_meta(m_req));
 
 /////////////////////////////////////////////////////////////////////////////
 // DEBUG

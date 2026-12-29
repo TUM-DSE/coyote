@@ -13,11 +13,21 @@
         in {
           debug-routing = pkgs.callPackage ./tests/debug_routing/check.nix { };
           region-flow = pkgs.callPackage ./tests/region_flow/check.nix { };
+          app-link-integrity = pkgs.callPackage ./tests/app_link_integrity/check.nix { };
+          route-validation = pkgs.callPackage ./tests/route_validation/check.nix { };
           application-reset = check "/tests/application_reset_copies/check.nix";
           application-reset-configuration = check "/tests/application_reset_copies/configuration.nix";
+          shared-configuration = check "/tests/shared_configuration/check.nix";
+          provider-firmware = check "/tests/coprocessor_ports/firmware-check.nix";
+          write-credits = check "/tests/write_credits/check.nix";
+          user-host-forward = check "/tests/user_host_forward/check.nix";
           debug-reset = check "/tests/debug_reset_copies/check.nix";
           control-fanout = check "/tests/control_fanout/check.nix";
           axis-decoupler = check "/tests/axis_decoupler/check.nix";
+          local-copies = check "/tests/local_copies/check.nix";
+          app-pr-ioctl = check "/tests/reconfig_app/check.nix";
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          driver-module = check "/tests/driver/check.nix";
         }
       );
     };

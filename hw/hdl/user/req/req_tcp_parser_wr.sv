@@ -113,9 +113,6 @@ always_comb begin: DP
     // Data
     req_parsed.data = 0;
 
-    req_parsed.data.mode = 1'b0;
-    req_parsed.data.rdma = 1'b0;
-    req_parsed.data.remote = 1'b1;
     req_parsed.data.pid = req_C.pid;
     req_parsed.data.vfid = req_C.vfid;
     req_parsed.data.dest = req_C.dest;
@@ -136,10 +133,10 @@ always_comb begin: DP
 
         // Writes
         ST_PARSE_WRITE: begin
-            if(req_C.len > PMTU_BYTES) begin
-                req_N.len = req_C.len - PMTU_BYTES;
+            if(req_C.len > PMTU_TCP) begin
+                req_N.len = req_C.len - PMTU_TCP;
 
-                plen_N = PMTU_BYTES;  
+                plen_N = PMTU_TCP;  
                 plast_N = 1'b0;            
             end
             else begin

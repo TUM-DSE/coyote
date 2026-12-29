@@ -48,7 +48,11 @@ metaIntf #(.STYPE(logic[DATA_BITS-1:0])) meta_s [N_STAGES+1] (.*);
 `META_ASSIGN(meta_s[N_STAGES], m_meta)
 
 for(genvar i = 0; i < N_STAGES; i++) begin : stages
-    meta_reg #(.DATA_BITS(DATA_BITS)) inst_reg (.aclk(aclk), .aresetn(aresetn), .s_meta(meta_s[i]), .m_meta(meta_s[i+1]));  
+    // Each stage takes its own reset register so the reset follows the
+    // stages across the device (+1 reset cycle).
+    logic stage_aresetn;
+    reset_pipe #(.N_STAGES(1)) inst_reset (.aclk(aclk), .s_aresetn(aresetn), .m_aresetn(stage_aresetn));
+    meta_reg #(.DATA_BITS(DATA_BITS)) inst_reg (.aclk(aclk), .aresetn(stage_aresetn), .s_meta(meta_s[i]), .m_meta(meta_s[i+1]));  
 end
 
 endmodule

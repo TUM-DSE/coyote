@@ -54,7 +54,14 @@ puts "[color $clr_flow "**"]"
 set proj_dir "$build_dir/$project\_shell"
 create_project $project $proj_dir -part $part -force
 set proj [current_project]
-set_property IP_REPO_PATHS $lib_dir [current_fileset]
+# IP repo paths: start with Coyote's own iprepo. When EN_AMC=1 on V80,
+# also include the AVED iprepo (cmd_queue, hw_discovery, uuid_rom IPs).
+set ip_repos [list $lib_dir]
+if {$cfg(en_amc) eq 1} {
+    lappend ip_repos $cfg(aved_iprepo)
+    puts "[color $clr_flow "** EN_AMC=1, adding AVED iprepo: $cfg(aved_iprepo)"]"
+}
+set_property IP_REPO_PATHS $ip_repos [current_fileset]
 update_ip_catalog
 
 set_msg_config -id {Vivado 12-2924} -suppress
@@ -75,7 +82,7 @@ set_property "ip_output_repo" "$proj_dir/$project.cache/ip" $proj
 set_property "sim.ip.auto_export_scripts" "1"               $proj
 set_property "target_language" "Verilog"                    $proj
 set_property "simulator_language" "Mixed"                   $proj
-set_property "xpm_libraries" "XPM_CDC XPM_MEMORY"           $proj
+set_property "xpm_libraries" "XPM_CDC XPM_MEMORY XPM_NOC"   $proj
 
 ########################################################################################################
 # CREATE & ADD FILES
@@ -103,14 +110,41 @@ if {$cfg(en_card) eq 1} {
     add_files "$hw_dir/hdl/cdma/cdma_u"
 }
 if {$cfg(en_net) eq 1} {
-    add_files "$hw_dir/hdl/network/cmac"
+    # MAC layer: CMAC (UltraScale+) or DCMAC (Versal). Pick based on arch —
+    # V80 has no UltraScale+ CMAC IP, only DCMAC; U280/U250 use the older CMAC.
+    # DCMAC HDL is the reusable package from fpgasystems/Versal-DCMAC.
+    if {$cfg(fpga_arch) eq "versal"} {
+        # hdl/network/dcmac is the vendored fpgasystems/Versal-DCMAC package;
+        # hdl/network/dcmac_cyt holds the Coyote-authored glue, kept in a
+        # separate directory so the vendored one stays a straight `cp` target
+        # on future upstream pulls.
+        add_files "$hw_dir/hdl/network/dcmac"
+        add_files "$hw_dir/hdl/network/dcmac_cyt"
+    } else {
+        add_files "$hw_dir/hdl/network/cmac"
+    }
     add_files "$hw_dir/hdl/network/stack"
+    # network_stack.sv and network_packet_sniffer.sv instantiate HLS cores from
+    # the fpga-network-stack submodule plus axis_interconnect and vio, none of
+    # which exist for a Versal part. Nothing instantiates either module on a raw
+    # Ethernet build, but they are still parsed, so take them out of
+    # compilation rather than leaving unresolvable references in the fileset.
+    # network_module.sv needs no such treatment: its CMAC-only IP references sit
+    # inside the `else` arm of its FPGA_ARCH_VERSAL branch and the preprocessor
+    # removes them.
+    if {$cfg(fpga_arch) eq "versal"} {
+        set_property is_enabled false [get_files "$hw_dir/hdl/network/stack/network_stack.sv"]
+        set_property is_enabled false [get_files "$hw_dir/hdl/network/stack/network_packet_sniffer.sv"]
+    }
     if {$cfg(en_rdma) eq 1} {
         add_files "$hw_dir/hdl/network/rdma"
     }
     if {$cfg(en_tcp) eq 1} {
         add_files "$hw_dir/hdl/network/tcp"
     }
+}
+if {$cfg(en_aurora_1) eq 1} {
+    add_files "$hw_dir/hdl/aurora"
 }
 add_files "$proj_dir/hdl"
 
@@ -140,6 +174,30 @@ set_property "top" "shell_top" [current_fileset]
 add_files -norecurse -fileset [get_filesets constrs_1] "$proj_dir/xdc"
 add_files -norecurse -fileset [get_filesets constrs_1] "$hw_dir/constraints/$cfg(fdev)/shell/synth"
 set_property used_in_implementation false [get_files -of_objects [get_filesets constrs_1]]
+# Network-3 P2P: the create_noc_connection XDC must run BEFORE synthesis so the NoC
+# is built into the shell netlist (mirrors the AMD RTL modular-NoC tutorial's
+# USED_IN {synthesis_pre} on noc_constraints.xdc). validate_noc runs later on the
+# linked design (CIPS present) in pnr_shell.
+if {$cfg(fdev) eq "v80" && $cfg(en_p2p) eq 1 && $cfg(n_reg) > 1} {
+    set p2p_conn_xdc [get_files -quiet "*p2p_noc_conn.xdc"]
+    if {$p2p_conn_xdc ne ""} {
+        set_property USED_IN {synthesis_pre} $p2p_conn_xdc
+    }
+}
+# Host DMA over NoC: same synthesis_pre treatment for the host-DMA NoC connections.
+if {$cfg(fdev) eq "v80" && $cfg(en_host_noc) eq 1 && $cfg(n_reg) > 1} {
+    set host_conn_xdc [get_files -quiet "*host_noc_conn.xdc"]
+    if {$host_conn_xdc ne ""} {
+        set_property USED_IN {synthesis_pre} $host_conn_xdc
+    }
+}
+# Control/descriptor over NoC: same synthesis_pre treatment for the SQ/CQ + notify NoC connections.
+if {$cfg(fdev) eq "v80" && $cfg(en_host_noc) eq 1 && $cfg(n_reg) > 1} {
+    set host_ctrl_conn_xdc [get_files -quiet "*host_ctrl_noc_conn.xdc"]
+    if {$host_ctrl_conn_xdc ne ""} {
+        set_property USED_IN {synthesis_pre} $host_ctrl_conn_xdc
+    }
+}
 # set_property -name {STEPS.SYNTH_DESIGN.ARGS.MORE OPTIONS} -value {-mode out_of_context} -objects [get_runs synth_1]
 
 # Create a project-local constraint file to take debugging constraints that we don't want to propagate to the repository.
@@ -165,6 +223,9 @@ if {$cfg(en_external_dynamic_service) eq 1 && $external_dynamic_service_init_tcl
 foreach provider_init $coprocessor_provider_init_tcl {
     source $provider_init
 }
+if {$cfg(en_aurora_1) eq 1} {
+    source "$scripts_dir/ip_inst/aurora_infrastructure.tcl" -notrace
+}
 
 ########################################################################################################
 # SHELL BLOCK DESIGNS
@@ -183,6 +244,68 @@ if {$cfg(fpga_arch) eq "versal"} {
         set cmd "set_property SYNTH_CHECKPOINT_MODE \"Hierarchical\" \[ get_files dyn_crossbar_$i.bd \]"
         eval $cmd
     }
+}
+
+# Versal MAC layer: the 200G DCMAC ships as a block design, not a plain IP.
+# It lives in the shell (not the static layer) because a V80 network build
+# forces EN_SHELL_PBLOCK=0, so inst_shell is never a reconfigurable partition
+# and the GT quads are static silicon either way.
+#
+# nclk_f is passed explicitly rather than left empty: bd_dcmac's empty-string
+# fallback reaches for a global cfg(nclk_f) via upvar, which works here but
+# only by luck of scope.
+#
+# EN_NET_0 / EN_NET_1 select which DCMAC site, and therefore which pair of QSFP
+# cages is reachable:
+#   EN_NET_0 -> index 0 = DCMAC_X1Y1 -> GTM_QUAD_X1Y7, bank 209 = qsfp0
+#   EN_NET_1 -> index 1 = DCMAC_X0Y2 -> GTM_QUAD_X0Y9, bank 111 = qsfp3
+# dcmac_axis_wrapper.sv picks the matching block design module by `ifdef EN_NET_1.
+if {$cfg(fpga_arch) eq "versal" && $cfg(en_net) eq 1} {
+    set dcmac_index [expr {$cfg(en_net_1) eq 1 ? 1 : 0}]
+    # cr_dcmac.tcl sources board_config.tcl itself, resolved relative to its own
+    # location via `info script` — hence that file keeps its upstream name and
+    # must sit next to it. Don't source it here as well.
+    source "$hw_dir/bd/$cfg(fpga_arch)/cr_dcmac.tcl" -notrace
+
+    # bd_dcmac picks its boundary style by probing current_bd_design: no design
+    # open means standalone (it creates its own BD with external ports, which is
+    # what we instantiate from dcmac_axis_wrapper.sv); a design open means inline
+    # (pins on a caller-supplied hierarchical cell).
+    #
+    # The BD work above leaves a design current — cr_bd_design_ctrl and
+    # cr_bd_dyn_xbar both close their own designs, but the
+    # set_property SYNTH_CHECKPOINT_MODE calls on those .bd files make Vivado
+    # open them again. Without this, bd_dcmac silently takes the inline path and
+    # dies on its first boundary call with
+    #   ERROR: [BD 5-253] Please change the current instance to a hierarchical cell
+    # Assert the precondition rather than assuming it.
+    for {set i 0} {$i < 8 && [current_bd_design -quiet] ne ""} {incr i} {
+        catch { close_bd_design [current_bd_design -quiet] }
+    }
+    if {[current_bd_design -quiet] ne ""} {
+        puts "[color $clr_error "ERROR: block design [current_bd_design -quiet] is still current; bd_dcmac would build in inline mode"]"
+        exit 1
+    }
+
+    # dcmac_axil=1 and dcmac_mon=1: the DCMAC's PG369 register space and a
+    # segment-level monitor are reachable from the host through
+    # dcmac_axis_wrapper's register port (see dcmac_debug.sv). That is the only
+    # way to see the hard block's own counters and PHY/MAC status.
+    if {[bd_dcmac "" $dcmac_index 0 1 $cfg(fdev) $cfg(nclk_f) 1] != 0} {
+        puts "[color $clr_error "ERROR: bd_dcmac failed for $cfg(fdev) index $dcmac_index"]"
+        exit 1
+    }
+    # NOTE: build the name with `format`. Do NOT use Tcl brace substitution
+    # (a dollar sign followed by the variable name in curly braces) anywhere in
+    # this file: it goes through CMake configure_file() WITHOUT @ONLY, so CMake
+    # reads that as one of its own variable references, finds nothing, and
+    # substitutes the empty string. The symptom is a silently mangled name -
+    # "dcmac__versal_axis_wrapper.bd" - and a "No files matched" warning at
+    # project creation. That is also why the crossbar loop above uses a bare $i.
+    set dcmac_bd [format "dcmac_%d_versal_axis_wrapper.bd" $dcmac_index]
+    set_property SYNTH_CHECKPOINT_MODE "Hierarchical" [get_files $dcmac_bd]
+    # Leave no design current, for the same reason as above.
+    catch { close_bd_design [current_bd_design -quiet] }
 }
 
 if {$cfg(en_dcard) eq 1} {

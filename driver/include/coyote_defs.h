@@ -58,6 +58,7 @@
 #include <linux/poll.h>
 #include <asm/delay.h>
 #include <linux/mutex.h>
+#include <linux/semaphore.h>
 #include <linux/rwsem.h>
 #include <asm/set_memory.h>
 #include <linux/hashtable.h>
@@ -102,17 +103,18 @@ extern bool en_hmm;
 
 // Driver constants
 #ifdef COYOTE_ISOLATED_VARIANT
+// Match each platform's module, device-node and sysfs names so both PCI
+// drivers can coexist while legacy users retain the historical names.
+#define COYOTE_DRIVER_NAME KBUILD_MODNAME
 #ifdef PLATFORM_VERSAL
-#define COYOTE_DRIVER_NAME "coyote_driver_versal"
 #define DEV_FPGA_NAME "coyote_versal_fpga"
 #define COYOTE_SYSFS_NAME "coyote_versal_sysfs"
 #else
-#define COYOTE_DRIVER_NAME "coyote_driver_ultrascale_plus"
 #define DEV_FPGA_NAME "coyote_ultrascale_plus_fpga"
 #define COYOTE_SYSFS_NAME "coyote_ultrascale_plus_sysfs"
 #endif
 #else
-#define COYOTE_DRIVER_NAME "coyote_driver"
+#define COYOTE_DRIVER_NAME KBUILD_MODNAME
 #define DEV_FPGA_NAME "coyote_fpga"
 #define COYOTE_SYSFS_NAME "coyote_sysfs"
 #endif
@@ -331,6 +333,7 @@ extern bool en_hmm;
 // DMA constants
 #define DMA_THRSH 32
 #define DMA_MIN_SLEEP_CMD 10
+#define DMA_CTX_BUSY_POLLS 10000
 #define DMA_MAX_SLEEP_CMD 50
 #define DMA_CTRL_START_MIDDLE 0x1
 #define DMA_CTRL_START_LAST 0x7
@@ -407,6 +410,27 @@ extern bool en_hmm;
 #define MMAP_CNFG 0x1
 #define MMAP_CNFG_AVX 0x2
 #define MMAP_CTRL 0x3
+// AMC (AVED management controller) shared-memory window. Maps the V80's DDR4
+// aperture in BAR_SHELL_CONFIG (BAR4) so a host app can reach the AMC's GCQ
+// mailbox ring + partition table while the driver stays loaded (i.e. use the
+// vFPGA and the AMC together, no BAR-detach hack). Only meaningful on an
+// EN_AMC=1 V80 bitstream; on others the window reads back 0xFF (harmless).
+#define MMAP_AMC 0x4
+/* AMC/APU DDR4 window offset within BAR_SHELL_CONFIG (BAR4).
+ * Must match the assign_bd_address in hw/bd/versal/cr_pci.tcl:
+ *   EN_APU=0 : 32 MB window  at BAR4+0x0A000000 (BAR4 = 256 MB)
+ *   EN_APU=1 : 64 MB window  at BAR4+0x0C000000 (BAR4 stays 256 MB)
+ * The larger window exists so the host can write Linux's kernel/DTB/initramfs
+ * straight to their DDR load addresses. BAR sizes themselves are discovered
+ * dynamically via pci_resource_len(), so only this offset needs changing. */
+#define AMC_DDR_OFFS 0x0C000000
+/* Size of the host PCIe window onto DDR4 that MMAP_AMC exposes. MUST match the
+ * assign_bd_address window in hw/bd/versal/cr_pci.tcl (64 MB for the current
+ * layout at AMC_DDR_OFFS). A smaller value silently truncates the mapping: A0's
+ * status block at DDR 0x01FE_0000 still reads fine at 32 MB, but Linux's load
+ * addresses (DTB 0x0200_0000, kernel 0x0208_0000, initramfs 0x0300_0000) sit
+ * above 32 MB and would SIGBUS on access from the host. */
+#define AMC_DDR_SIZE 0x04000000  /* 64 MB */
 #define MMAP_RECONFIG 0x100
 
 // vFPGA IOCTL calls; see vfpga_ops.c for more details
@@ -481,6 +505,11 @@ struct cyt_service_ctrl_batch {
 // Atomic flags (rather self-explanatory)
 #define FLAG_SET 1
 #define FLAG_CLR 0
+
+// Timeouts for waiting on the FPGA
+#define CYT_INVLDT_TIMEOUT_MS 1000
+#define CYT_DMA_TIMEOUT_MS 5000
+#define CYT_POLL_TIMEOUT_MS 2000
 
 // Streaming flags, analogous to the definition in the software; HOST = 1, CARD = 0
 #define CARD_ACCESS 0
@@ -881,7 +910,10 @@ extern struct hlist_head reconfig_buffs_map[1 << (RECONFIG_HASH_TABLE_ORDER)];
 extern struct eventfd_ctx *user_notifier[MAX_N_REGIONS][N_CTID_MAX];
 
 /// Interrupt locks, ensuring that only one interrupt (per vFPGA and cThread) is processed at a time and that the user space can safely read/write to the eventfd context
-extern struct mutex user_notifier_lock[MAX_N_REGIONS][N_CTID_MAX];
+extern struct semaphore user_notifier_lock[MAX_N_REGIONS][N_CTID_MAX];
+
+/// Whether a notification was signalled to the user space and not yet acknowledged, i.e., whether user_notifier_lock is held for it
+extern atomic_t notification_pending[MAX_N_REGIONS][N_CTID_MAX];
 
 /// Interrupt values used to pass values between vpfga_isr and vpfga_ops
 extern int32_t interrupt_value[MAX_N_REGIONS][N_CTID_MAX];

@@ -18,7 +18,7 @@ puts $fixture_base {
     proc report_routed_design {args} {}
     proc report_bitstream_drc {args} {}
     proc require_clean_bitstream_drc {args} {incr ::drc_calls}
-    proc require_timing_closure {args} {incr ::timing_calls; error "timing gate must not run"}
+    proc require_timing_closure {args} {incr ::timing_calls; return 0}
     proc write_implementation_observations {args} {set ::observations $args}
     proc set_param {args} {}
     proc open_checkpoint {args} {}
@@ -38,7 +38,8 @@ foreach bad_route {{} CONFLICTS} {
     if {$rejected} {
         require_equal $reason "Routing is incomplete or illegal: CONFLICTS has 1 nets" "shared routing rejection reason"
     }
-    require_equal [$child eval {set timing_calls}] 0 "shared timing disabled"
+    require_equal [$child eval {set timing_calls}] [expr {$rejected ? 0 : 1}] \
+        "shared timing check runs after routing admission"
     require_equal [$child eval {set drc_calls}] 1 "shared DRC admission retained"
 
     foreach {name value} [list \
@@ -62,7 +63,7 @@ foreach bad_route {{} CONFLICTS} {
     require_equal $result 1 "physical runner trapped exit"
     require_equal [dict get $options -errorcode] FIXTURE_EXIT "physical runner termination"
     require_equal [$child eval {set exit_status}] 0 "physical runner exit status"
-    require_equal [$child eval {set timing_calls}] 0 "physical timing disabled"
+    require_equal [$child eval {set timing_calls}] 1 "physical timing check runs by default"
     require_equal [$child eval {set drc_calls}] 1 "physical DRC admission retained"
     require_equal [$child eval {lindex $observations 0}] validate "physical validation telemetry"
     set fd [open [file join $fixture_dir summary.json] r]

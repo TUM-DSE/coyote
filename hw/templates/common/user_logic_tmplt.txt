@@ -97,6 +97,45 @@ module design_user_logic_c{{ c_cnfg }}_{{ c_reg }} (
     metaIntf.m                  filter_config,
 {% endif %}
 
+{% if ( cnfg.en_net_raw and ( cnfg.net_raw_vfpga_id == c_reg ) ) %}
+    // Raw Ethernet: whole frames, 512-bit, aclk domain. This vFPGA is the MAC
+    // client - it must build and parse the full frame itself, including
+    // destination MAC, source MAC and EtherType. mac_status is
+    // {gt_rst_done_rx, gt_rst_done_tx, rst_done, rst_state[4:0]}.
+    AXI4S.s                     axis_net_raw_rx,
+    AXI4S.m                     axis_net_raw_tx,
+    input  wire[7:0]            mac_status,
+    // Debug register port into the MAC (aclk). Pulse mac_reg_req with
+    // {mac_reg_wr, mac_reg_addr, mac_reg_wdata} valid, then wait for the
+    // mac_reg_rsp pulse before issuing another. On Versal, addresses below
+    // 0x100000 are the DCMAC's PG369 registers and 0x100000 up is the segment
+    // monitor in network/dcmac_cyt/dcmac_debug.sv. Tie mac_reg_req to 0 if
+    // unused.
+    output logic                mac_reg_req,
+    output logic                mac_reg_wr,
+    output logic[31:0]          mac_reg_addr,
+    output logic[31:0]          mac_reg_wdata,
+    input  wire                 mac_reg_rsp,
+    input  wire[31:0]           mac_reg_rdata,
+    input  wire[1:0]            mac_reg_resp,
+{% endif %}
+
+{% if cnfg.en_aurora_1 and c_reg == 0 %}
+    AXI4S.s                     axis_aurora_rx,
+    AXI4S.m                     axis_aurora_tx,
+    input  wire                 aurora_channel_up,
+    input  wire[3:0]            aurora_lane_up,
+{% endif %}
+
+
+{% if cnfg.en_amc and c_reg == 0 %}
+    // On-card R5<->vFPGA OCM mailbox (Example 14). A raw 32-bit AXI4 master out
+    // of the vFPGA that the shell routes to the CIPS S_AXI_LPD -> OCM, plus a
+    // doorbell interrupt to the R5 (pl_ps_irq1). AMC only, region 0.
+    AXI4.m                      m_axi_ocm,
+    output logic                ocm_irq,
+{% endif %}
+
     // Clock and reset
     input  wire                 aclk,
     input  wire[0:0]            aresetn
