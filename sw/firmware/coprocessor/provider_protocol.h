@@ -31,12 +31,16 @@
 #define CYT_REG_RX_BEATS UINT16_C(0x010c)
 #define CYT_REG_RX_BYTES UINT16_C(0x0110)
 #define CYT_REG_RX_POP UINT16_C(0x0114)
+#define CYT_REG_RX_NONZERO_BEATS_LO UINT16_C(0x0120)
+#define CYT_REG_RX_NONZERO_BEATS_HI UINT16_C(0x0124)
 
 #define CYT_REG_TX_STATUS UINT16_C(0x0140)
 #define CYT_REG_TX_TOKEN UINT16_C(0x0144)
 #define CYT_REG_TX_BEATS UINT16_C(0x0148)
 #define CYT_REG_TX_COMMIT UINT16_C(0x014c)
 #define CYT_REG_TX_CANCEL UINT16_C(0x0150)
+#define CYT_REG_PROVIDER_FEATURES UINT16_C(0x0158)
+#define CYT_REG_TX_DEFAULTS UINT16_C(0x015c)
 
 #define CYT_REG_MMIO_STATUS UINT16_C(0x0180)
 #define CYT_REG_MMIO_TOKEN UINT16_C(0x0184)
@@ -56,6 +60,14 @@
 #define CYT_TX_KEEP_BASE UINT16_C(0x4000)
 #define CYT_TX_ATTR_BASE UINT16_C(0x4200)
 
+/* Optional features, reported by CYT_REG_PROVIDER_FEATURES. An absent or zero
+ * register means none of them; the bit-31 marker distinguishes a feature word from
+ * an unimplemented register. */
+#define CYT_PROVIDER_FEATURE_PRESENT (UINT32_C(1) << 31)
+#define CYT_PROVIDER_FEATURE_TX_DEFAULTS (UINT32_C(1) << 0)
+#define CYT_PROVIDER_FEATURE_RX_NONZERO_BEATS (UINT32_C(1) << 1)
+#define CYT_TX_DEFAULTS_ENABLE (UINT32_C(1) << 8)
+
 #define CYT_STATUS_AVAILABLE (UINT32_C(1) << 0)
 #define CYT_STATUS_HEALTHY (UINT32_C(1) << 2)
 #define CYT_STATUS_SELECTED (UINT32_C(1) << 3)
@@ -69,6 +81,10 @@
 #define CYT_TX_FULL (UINT32_C(1) << 0)
 #define CYT_MMIO_BUSY (UINT32_C(1) << 0)
 #define CYT_MMIO_DONE (UINT32_C(1) << 1)
+/* MMIO_STATUS bits 6:3 hold the 4-bit result code of the last operation. The provider only
+ * reports codes 0 and 12 through 15 there, so the four bits are sufficient. */
+#define CYT_MMIO_RESULT_SHIFT 3u
+#define CYT_MMIO_RESULT_MASK UINT32_C(0xf)
 
 #define CYT_COMMAND_OK UINT32_C(0)
 #define CYT_COMMAND_EMPTY UINT32_C(1)

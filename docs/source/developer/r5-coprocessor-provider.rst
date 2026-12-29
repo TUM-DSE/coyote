@@ -90,6 +90,27 @@ already committed responses to drain. Firmware acknowledgement is accepted
 only when firmware work, both queues, staging, and selected-application MMIO
 are idle.
 
+Optional transfer features
+--------------------------
+
+``CYT_REG_PROVIDER_FEATURES`` (``0x0158``, read-only) reports optional transfer
+features. Bit 31 marks the word as a feature word; an older provider returns
+``DECERR`` and zero there, so firmware that reads zero uses the base protocol.
+
+* Bit 0, stage defaults. ``CYT_REG_TX_DEFAULTS`` (``0x015c``) takes bit 8 to
+  enable defaults and bits 5:0 for the stream identity. In a defaults stage an
+  unwritten data lane is zero, an unwritten keep word is all ones, and an
+  unwritten attribute takes the stage identity with ``last`` implied by the beat
+  count. Commit validates explicit keep and attribute writes against these values.
+  Commit and cancel end the stage defaults.
+* Bit 1, receive occupancy. ``CYT_REG_RX_NONZERO_BEATS_LO`` (``0x0120``) and
+  ``CYT_REG_RX_NONZERO_BEATS_HI`` (``0x0124``) give one bit per beat of the head
+  packet, set when any data bit of that beat is nonzero. A beat whose bit is clear
+  reads as zero, so firmware may zero-fill it instead of reading it.
+
+Base-protocol firmware does not read or write these registers and behaves as
+before.
+
 Build flow
 ----------
 
