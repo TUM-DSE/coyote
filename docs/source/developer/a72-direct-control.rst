@@ -30,6 +30,12 @@ Address map (A72 physical)
 Software should read the identity word before using the window: an access the
 image does not answer raises an SError on the A72.
 
+The A72 Linux maps the vFPGA user windows of both the shell and the direct
+window through ``/dev/vfpga-user`` (the ``coyote,mmio-window`` driver), which
+gives Device-nGnRE (posted writes) instead of ``/dev/mem``'s Device-nGnRnE.
+The node declares the direct windows on every image, so the identity check
+above still applies before mapping them.
+
 Path
 ----
 
