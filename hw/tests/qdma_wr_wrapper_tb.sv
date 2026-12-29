@@ -232,6 +232,7 @@ module tb;
         int overlap_cycles;
         int empty_bytes;
         int expected_empty;
+        int len_empty;
         bit in_fire;
         bit out_fire;
         bit prior_stall;
@@ -248,6 +249,9 @@ module tb;
         logic [TKEEP_WIDTH-1:0] keep;
 
         qid = QDMA_WR_QUEUE_START_IDX + channel * N_QUEUES_PER_CHAN + next_queue[channel];
+        // The QDMA writes len bytes: the final MTY and the CRC padding follow
+        // len, whatever the user's final TKEEP says.
+        len_empty = (TKEEP_WIDTH - (len % TKEEP_WIDTH)) % TKEEP_WIDTH;
         issue_descriptor(channel, addr, len, competing_channel);
         sent = 0;
         received = 0;
@@ -280,7 +284,7 @@ module tb;
                 check_true(received < beats, "extra buffered beat");
                 data = beat_data(len, received, channel);
                 is_last = received == beats - 1;
-                expected_empty = is_last ? TKEEP_WIDTH - last_keep_bytes : 0;
+                expected_empty = is_last ? len_empty : 0;
                 check_true(qdma_in.payload.tdata == data, "C2H data ordering/channel mismatch");
                 check_true(qdma_in.payload.qid == qid[11:0], "C2H data QID mismatch");
                 check_true(qdma_in.payload.len == len[15:0], "C2H data length mismatch");
@@ -311,7 +315,7 @@ module tb;
             if (in_fire && out_fire)
                 overlap_cycles++;
             if (out_fire) begin
-                empty_bytes = received == beats - 1 ? TKEEP_WIDTH - last_keep_bytes : 0;
+                empty_bytes = received == beats - 1 ? len_empty : 0;
                 reference_crc_state = received == beats - 1 ? 32'hffffffff :
                                      reference_crc(reference_crc_state, beat_data(len, received, channel), empty_bytes);
                 received++;
@@ -366,6 +370,13 @@ module tb;
         send_transfer(WB_CHAN, 64'h4000, 65, 2, 1, 1'b1, 0);
         send_transfer(WB_CHAN, 64'h5000, 4, 1, 4, 1'b0, -1);
         send_transfer(1, 64'h6000, 4096, 64, 64, 1'b1, -1);
+
+        // A final TKEEP that disagrees with len: short records written into
+        // larger posted host buffers, and a full final beat for a partial len.
+        send_transfer(0, 64'h9000, 64, 1, 56, 1'b0, -1);
+        send_transfer(1, 64'h9800, 128, 2, 12, 1'b1, -1);
+        send_transfer(0, 64'ha000, 71, 2, 64, 1'b0, -1);
+        send_transfer(WB_CHAN, 64'ha800, 64, 1, 4, 1'b0, -1);
 
         // Reset flushes a beat captured in the elastic stage without publishing it.
         issue_descriptor(0, 64'h7000, 128, -1);
