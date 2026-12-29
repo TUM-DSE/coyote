@@ -144,6 +144,14 @@ module design_dynamic_top #(
     input  wire[3:0]                            aurora_lane_up,
 {% endif %}
 
+{% if cnfg.en_peer %}
+    // Peer link, owned by the external dynamic service (aclk domain)
+    AXI4S.s                                     s_axis_peer_recv [N_PEER_LINKS],
+    AXI4S.m                                     m_axis_peer_send [N_PEER_LINKS],
+    input  coyote_peer_pkg::peer_link_status_t [N_PEER_LINKS-1:0] peer_status,
+    output coyote_peer_pkg::peer_link_control_t [N_PEER_LINKS-1:0] peer_control,
+{% endif %}
+
 
 {% if cnfg.en_wb %}
     // Writeback
@@ -383,6 +391,12 @@ module design_dynamic_top #(
 {% endif %}
 {% if cnfg.en_external_dynamic_service_slot_status %}
         .s_slot_decoupled(decouple_service),
+{% endif %}
+{% if cnfg.en_external_dynamic_service_peer_endpoints %}
+        .s_axis_peer_recv(s_axis_peer_recv),
+        .m_axis_peer_send(m_axis_peer_send),
+        .peer_status(peer_status),
+        .peer_control(peer_control),
 {% endif %}
 {% if cnfg.en_uclk %}
         .aclk(uclk),

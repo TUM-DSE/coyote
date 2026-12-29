@@ -23,3 +23,13 @@ create_clock -period 3.103 [get_ports gt0_refclk_p];
 create_clock -period 3.103 [get_ports gt1_refclk_p];
 {% endif %}
 {% endif %}
+
+{% if cnfg.en_peer %}
+# Peer link GT reference clock, 322.265625 MHz. The Aurora user clock and the
+# initialization clock are derived inside the peer block design.
+{% if cnfg.peer_qsfp == 0 %}
+create_clock -period 3.103 [get_ports gt0_refclk_p];
+{% else %}
+create_clock -period 3.103 [get_ports gt1_refclk_p];
+{% endif %}
+{% endif %}

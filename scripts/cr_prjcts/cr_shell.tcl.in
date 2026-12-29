@@ -146,6 +146,9 @@ if {$cfg(en_net) eq 1} {
 if {$cfg(en_aurora_1) eq 1} {
     add_files "$hw_dir/hdl/aurora"
 }
+if {$cfg(en_peer) eq 1} {
+    add_files "$hw_dir/hdl/peer"
+}
 add_files "$proj_dir/hdl"
 
 if {$cfg(en_external_dynamic_service) eq 1} {
@@ -305,6 +308,26 @@ if {$cfg(fpga_arch) eq "versal" && $cfg(en_net) eq 1} {
     set dcmac_bd [format "dcmac_%d_versal_axis_wrapper.bd" $dcmac_index]
     set_property SYNTH_CHECKPOINT_MODE "Hierarchical" [get_files $dcmac_bd]
     # Leave no design current, for the same reason as above.
+    catch { close_bd_design [current_bd_design -quiet] }
+}
+
+# Peer link block design (Aurora 64B/66B on a V80 GTM cage). Like the DCMAC it
+# is a standalone block design instantiated from RTL, so no design may be
+# current when it is created.
+if {$cfg(en_peer) eq 1 && $cfg(peer_backend) eq "aurora_gtm"} {
+    for {set i 0} {$i < 8 && [current_bd_design -quiet] ne ""} {incr i} {
+        catch { close_bd_design [current_bd_design -quiet] }
+    }
+    if {[current_bd_design -quiet] ne ""} {
+        puts "[color $clr_error "ERROR: block design [current_bd_design -quiet] is still current before the peer link block design"]"
+        exit 1
+    }
+    source "$hw_dir/bd/versal/cr_peer_aurora_gtm.tcl" -notrace
+    if {[cr_bd_peer_aurora_gtm $cfg(sclk_f)] != 0} {
+        puts "[color $clr_error "ERROR: cr_bd_peer_aurora_gtm failed"]"
+        exit 1
+    }
+    set_property SYNTH_CHECKPOINT_MODE "Hierarchical" [get_files peer_aurora_gtm.bd]
     catch { close_bd_design [current_bd_design -quiet] }
 }
 

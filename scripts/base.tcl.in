@@ -229,6 +229,12 @@ set cfg(external_dynamic_service_abi) ${EXTERNAL_DYNAMIC_SERVICE_ABI}
 set cfg(external_dynamic_service_interface_version) ${EXTERNAL_DYNAMIC_SERVICE_INTERFACE_VERSION}
 set cfg(en_external_dynamic_service_control) ${EN_EXTERNAL_DYNAMIC_SERVICE_CONTROL}
 set cfg(en_external_dynamic_service_slot_status) ${EN_EXTERNAL_DYNAMIC_SERVICE_SLOT_STATUS}
+set cfg(en_external_dynamic_service_peer_endpoints) ${EN_EXTERNAL_DYNAMIC_SERVICE_PEER_ENDPOINTS}
+set cfg(en_peer)                ${EN_PEER}
+set cfg(peer_backend)           ${PEER_BACKEND}
+set cfg(peer_qsfp)              ${PEER_QSFP}
+set cfg(n_peer_links)           ${N_PEER_LINKS}
+set cfg(peer_interface_version) ${COYOTE_PEER_INTERFACE_VERSION}
 set cfg(external_dynamic_service_control_abi) ${EXTERNAL_DYNAMIC_SERVICE_CONTROL_ABI}
 set cfg(external_dynamic_service_control_interface_version) ${EXTERNAL_DYNAMIC_SERVICE_CONTROL_INTERFACE_VERSION}
 set cfg(external_dynamic_service_control_base) ${EXTERNAL_DYNAMIC_SERVICE_CONTROL_BASE}
@@ -267,6 +273,8 @@ proc add_dynamic_impl_constraints {} {
         if {$cnfg(en_net_0) eq 0 && [string match "*net_0*" $name]} { continue }
         if {$cnfg(en_net_1) eq 0 && [string match "*net_1*" $name]} { continue }
         if {$cnfg(en_aurora_1) eq 0 && [string match "*aurora_1*" $name]} { continue }
+        if {!($cnfg(en_peer) eq 1 && $cnfg(peer_qsfp) eq 0) && [string match "*peer_qsfp0*" $name]} { continue }
+        if {!($cnfg(en_peer) eq 1 && $cnfg(peer_qsfp) eq 3) && [string match "*peer_qsfp3*" $name]} { continue }
         lappend selected $xdc
     }
     if {[llength $selected] > 0} {

@@ -1,0 +1,13 @@
+###
+### V80 QSFP0 peer link (PEER_BACKEND=aurora_gtm, PEER_QSFP=0).
+###
+###   QSFP0 -> GTM_QUAD_X1Y7, bank 209
+###   AR51  GTM_REFCLKP0_209   BANK 209      AR52  GTM_REFCLKN0_209
+###
+### Same cage, quad and reference clock as DCMAC index 0 (v80_shell_net_0.xdc);
+### the two cannot be enabled together. The serial lanes follow the quad.
+###
+
+set_property PACKAGE_PIN AR51 [get_ports gt0_refclk_p]
+set_property PACKAGE_PIN AR52 [get_ports gt0_refclk_n]
+set_property LOC GTM_QUAD_X1Y7 [get_cells -hierarchical -filter {REF_NAME == GTM_QUAD && NAME =~ *peer*}]

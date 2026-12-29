@@ -96,6 +96,15 @@ set(EN_APP_RESET_COPIES 0 CACHE BOOL "Export independent same-cycle Versal appli
 # Number of parallel streams from host (per vFPGA)
 set(N_STRM_AXI 1 CACHE STRING "Number of host streams")
 
+# Optional direct FPGA-to-FPGA peer link owned by the external dynamic service.
+# The service declares PEER_ENDPOINTS in register_dynamic_service(); the
+# backend selects the transport. aurora_gtm: Aurora 64B/66B on a V80 GTM QSFP
+# cage (PEER_QSFP 0 or 3), resident in the shell.
+set(EN_PEER 0 CACHE STRING "Enable the direct FPGA-to-FPGA peer link")
+set(PEER_BACKEND "none" CACHE STRING "Peer backend: none, aurora_gtm")
+set_property(CACHE PEER_BACKEND PROPERTY STRINGS none aurora_gtm)
+set(PEER_QSFP 3 CACHE STRING "V80 QSFP cage of the aurora_gtm peer backend (0 or 3)")
+
 # Number of processor-neutral logical co-processor ports per vFPGA. Physical
 # processor providers are registered independently and bind at runtime.
 set(N_COPROCESSOR_PORTS 0 CACHE STRING "Number of logical co-processor ports")
@@ -569,6 +578,15 @@ set(EXTERNAL_DYNAMIC_SERVICE_CONTROL_DATA_BITS 64)
 set(EN_EXTERNAL_DYNAMIC_SERVICE 0)
 set(EN_EXTERNAL_DYNAMIC_SERVICE_CONTROL 0)
 set(EN_EXTERNAL_DYNAMIC_SERVICE_SLOT_STATUS 0)
+set(EN_EXTERNAL_DYNAMIC_SERVICE_PEER_ENDPOINTS 0)
+# Peer link contract exported with the shell. The interface version is the
+# layout of coyote_peer_pkg (hw/hdl/peer/peer_pkg.sv); the wire contract names
+# the on-cable framing, flow control, integrity check and byte mapping.
+set(COYOTE_PEER_INTERFACE_VERSION 2)
+set(N_PEER_LINKS 1)
+set(PEER_CONNECTOR "none")
+set(PEER_FLOW_CONTROL_MODE "none")
+set(PEER_WIRE_CONTRACT "none")
 set(EXTERNAL_DYNAMIC_SERVICE_REGISTERED 0)
 set(EXTERNAL_DYNAMIC_SERVICE_NAME "none")
 set(EXTERNAL_DYNAMIC_SERVICE_TOP "none")
@@ -676,7 +694,7 @@ function(register_dynamic_service)
 
     cmake_parse_arguments(
         "SERVICE"
-        "SLOT_STATUS"
+        "SLOT_STATUS;PEER_ENDPOINTS"
         "NAME;TOP;ABI;CONTROL_ABI;INIT_TCL"
         "SOURCES;INCLUDE_DIRS"
         ${ARGN}
@@ -748,8 +766,13 @@ function(register_dynamic_service)
     if(SERVICE_SLOT_STATUS)
         set(slot_status_enabled 1)
     endif()
+    set(peer_endpoints_enabled 0)
+    if(SERVICE_PEER_ENDPOINTS)
+        set(peer_endpoints_enabled 1)
+    endif()
 
     set(EN_EXTERNAL_DYNAMIC_SERVICE 1 PARENT_SCOPE)
+    set(EN_EXTERNAL_DYNAMIC_SERVICE_PEER_ENDPOINTS ${peer_endpoints_enabled} PARENT_SCOPE)
     set(EN_EXTERNAL_DYNAMIC_SERVICE_CONTROL ${control_enabled} PARENT_SCOPE)
     set(EN_EXTERNAL_DYNAMIC_SERVICE_SLOT_STATUS ${slot_status_enabled} PARENT_SCOPE)
     set(EXTERNAL_DYNAMIC_SERVICE_REGISTERED 1 PARENT_SCOPE)
@@ -768,6 +791,9 @@ function(register_dynamic_service)
     endif()
     if(SERVICE_SLOT_STATUS)
         set(service_description "${service_description}, slot status")
+    endif()
+    if(SERVICE_PEER_ENDPOINTS)
+        set(service_description "${service_description}, peer endpoints")
     endif()
     message("** External dynamic service ${SERVICE_NAME} (${service_description})")
 endfunction()
@@ -1493,6 +1519,55 @@ macro(validation_checks_hw)
         if(EN_AURORA_1 AND NOT N_AURORA_AXI EQUAL 1)
             message(FATAL_ERROR "Aurora currently exposes exactly one stream per vFPGA")
         endif()
+
+        ##
+        ## Peer link
+        ##
+        if(NOT EN_PEER)
+            set(PEER_BACKEND "none")
+            set(PEER_CONNECTOR "none")
+            set(PEER_FLOW_CONTROL_MODE "none")
+            set(PEER_WIRE_CONTRACT "none")
+            if(EN_EXTERNAL_DYNAMIC_SERVICE_PEER_ENDPOINTS)
+                message(FATAL_ERROR "The external dynamic service declares PEER_ENDPOINTS but EN_PEER=0")
+            endif()
+        else()
+            if(NOT EN_EXTERNAL_DYNAMIC_SERVICE_PEER_ENDPOINTS)
+                message(FATAL_ERROR "EN_PEER=1 requires an external dynamic service registered with PEER_ENDPOINTS; "
+                                    "peer links terminate at the resident service")
+            endif()
+            if(NOT PEER_BACKEND STREQUAL "aurora_gtm")
+                message(FATAL_ERROR "Unsupported PEER_BACKEND '${PEER_BACKEND}'. Supported: aurora_gtm.")
+            endif()
+            if(NOT FDEV_NAME STREQUAL "v80" OR NOT FPGA_ARCH STREQUAL "versal")
+                message(FATAL_ERROR "PEER_BACKEND=aurora_gtm requires FDEV_NAME=v80")
+            endif()
+            if(NOT (PEER_QSFP EQUAL 0 OR PEER_QSFP EQUAL 3))
+                message(FATAL_ERROR "PEER_QSFP must be 0 or 3 (the V80 cages with a dedicated reference clock)")
+            endif()
+            if(PEER_QSFP EQUAL 0 AND EN_NET_0 AND EN_NET)
+                message(FATAL_ERROR "The QSFP0 peer link and DCMAC index 0 (EN_NET_0) both use QSFP cage 0")
+            endif()
+            if(PEER_QSFP EQUAL 3 AND EN_NET_1 AND EN_NET)
+                message(FATAL_ERROR "The QSFP3 peer link and DCMAC index 1 (EN_NET_1) both use QSFP cage 3")
+            endif()
+            if(EN_SHELL_PBLOCK)
+                message(FATAL_ERROR "PEER_BACKEND=aurora_gtm requires EN_SHELL_PBLOCK=0: the GTM quad and "
+                                    "the transport stay resident in the shell, outside any reconfigurable partition")
+            endif()
+            if(NOT BUILD_STATIC)
+                message(FATAL_ERROR "PEER_BACKEND=aurora_gtm requires BUILD_STATIC=1: the cage's transceiver "
+                                    "and reference-clock pins are top-level ports, which the shipped static "
+                                    "checkpoints do not have")
+            endif()
+            if(EN_UCLK)
+                message(FATAL_ERROR "Peer links require EN_UCLK=0; the service and the transport share aclk")
+            endif()
+            set(PEER_CONNECTOR "QSFP${PEER_QSFP}")
+            set(PEER_FLOW_CONTROL_MODE "aurora-immediate-nfc")
+            set(PEER_WIRE_CONTRACT "aurora64b66b-4x25g78-nfc-crc-bytelane-1")
+            message(STATUS "Peer link: Aurora 64B/66B on V80 ${PEER_CONNECTOR}, wire contract ${PEER_WIRE_CONTRACT}")
+        endif()
         # The shipped static checkpoints take 15 vFPGA interrupts (N_USR_IRQ),
         # so a shell with more vFPGAs only links against a rebuilt static.
         if(N_REGIONS GREATER 15 AND BUILD_SHELL AND NOT BUILD_STATIC)
@@ -1718,6 +1793,14 @@ macro(validation_checks_hw)
         set(COPROCESSOR_PROVIDER_COUNT 0)
         set(COPROCESSOR_PROVIDER_DESCRIPTORS "")
         # Missing flags in older exports describe the default application interface.
+        # A peer link is owned by the resident service, so it does not change
+        # the application interface; an older export simply has none.
+        set(EN_PEER 0)
+        set(PEER_BACKEND "none")
+        set(PEER_CONNECTOR "none")
+        set(PEER_FLOW_CONTROL_MODE "none")
+        set(PEER_WIRE_CONTRACT "none")
+        set(EN_EXTERNAL_DYNAMIC_SERVICE_PEER_ENDPOINTS 0)
         set(EN_USER_HOST_OUTPUT_REG 0)
         set(EN_USER_HOST_FORWARD 0)
         set(EN_DEBUG_RESET_COPIES 0)

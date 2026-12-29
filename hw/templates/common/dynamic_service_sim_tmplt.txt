@@ -43,12 +43,30 @@ module design_dynamic_service_sim (
     input logic                 aresetn
 );
 
+{% if cnfg.en_external_dynamic_service_peer_endpoints %}
+    // The integration simulation has no peer partner: the link stays down.
+    AXI4S sim_peer_recv [N_PEER_LINKS] ();
+    AXI4S sim_peer_send [N_PEER_LINKS] ();
+    coyote_peer_pkg::peer_link_status_t [N_PEER_LINKS-1:0] sim_peer_status;
+    assign sim_peer_status = '0;
+    for (genvar i = 0; i < N_PEER_LINKS; i++) begin : g_sim_peer
+        always_comb sim_peer_recv[i].tie_off_m();
+        assign sim_peer_send[i].tready = 1'b1;
+    end
+
+{% endif %}
     {{ cnfg.external_dynamic_service_top }} inst_external_dynamic_service (
 {% if cnfg.en_external_dynamic_service_control %}
         .s_axi_ctrl(s_axi_ctrl),
 {% endif %}
 {% if cnfg.en_external_dynamic_service_slot_status %}
         .s_slot_decoupled(s_slot_decoupled),
+{% endif %}
+{% if cnfg.en_external_dynamic_service_peer_endpoints %}
+        .s_axis_peer_recv(sim_peer_recv),
+        .m_axis_peer_send(sim_peer_send),
+        .peer_status(sim_peer_status),
+        .peer_control(),
 {% endif %}
         .aclk(aclk),
         .aresetn(aresetn),

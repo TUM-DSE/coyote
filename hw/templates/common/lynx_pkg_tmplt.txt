@@ -29,6 +29,12 @@
 {% if cnfg.en_strm %}
 `define EN_STRM
 {% endif %}
+{% if cnfg.en_peer %}
+`define EN_PEER
+{% if cnfg.en_external_dynamic_service_peer_endpoints %}
+`define EXTERNAL_DYNAMIC_SERVICE_PEER_ENDPOINTS
+{% endif %}
+{% endif %}
 {% if cnfg.en_mem %}
 `define EN_MEM
 {% endif %}
@@ -365,6 +371,9 @@ package lynxTypes;
     localparam integer EXTERNAL_SERVICE_CONTROL_BYTES = {{ cnfg.external_dynamic_service_control_bytes }};
     localparam integer EXTERNAL_SERVICE_CONTROL_ADDR_BITS = {{ cnfg.external_dynamic_service_control_addr_bits }};
     localparam integer EXTERNAL_SERVICE_CONTROL_DATA_BITS = {{ cnfg.external_dynamic_service_control_data_bits }};
+    localparam integer N_PEER_LINKS = {{ cnfg.n_peer_links }};
+    localparam integer COYOTE_PEER_INTERFACE_VERSION = {{ cnfg.peer_interface_version }};
+    localparam integer EXTERNAL_SERVICE_PEER_ENDPOINTS = {{ cnfg.en_external_dynamic_service_peer_endpoints }};
     
     localparam integer N_REGIONS = {{ cnfg.n_reg }};
     localparam integer N_REGIONS_BITS = clog2s({{ cnfg.n_reg }});

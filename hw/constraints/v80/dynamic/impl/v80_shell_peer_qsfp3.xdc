@@ -1,0 +1,13 @@
+###
+### V80 QSFP3 peer link (PEER_BACKEND=aurora_gtm, PEER_QSFP=3).
+###
+###   QSFP3 -> GTM_QUAD_X0Y9, bank 111
+###   AL17  GTM_REFCLKP0_111   BANK 111      AL16  GTM_REFCLKN0_111
+###
+### Same cage, quad and reference clock as DCMAC index 1 (v80_shell_net_1.xdc);
+### the two cannot be enabled together. The serial lanes follow the quad.
+###
+
+set_property PACKAGE_PIN AL17 [get_ports gt1_refclk_p]
+set_property PACKAGE_PIN AL16 [get_ports gt1_refclk_n]
+set_property LOC GTM_QUAD_X0Y9 [get_cells -hierarchical -filter {REF_NAME == GTM_QUAD && NAME =~ *peer*}]
