@@ -10,4 +10,4 @@
 
 set_property PACKAGE_PIN AR51 [get_ports gt0_refclk_p]
 set_property PACKAGE_PIN AR52 [get_ports gt0_refclk_n]
-set_property LOC GTM_QUAD_X1Y7 [get_cells -hierarchical -filter {REF_NAME == GTM_QUAD && NAME =~ *peer*}]
+set_property LOC GTM_QUAD_X1Y7 [get_cells -hierarchical -filter {REF_NAME == GTME5_QUAD && NAME =~ *peer*}]
