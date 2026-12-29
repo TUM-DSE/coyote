@@ -394,7 +394,12 @@ foreach spec [list \
     set first_validation [string first report_and_validate_routed_design $source]
     set first_routed_checkpoint [string first {write_checkpoint -force "$dcp_dir/shell_routed.dcp"} $source]
     if {$first_routed_checkpoint < 0} {
-        set first_routed_checkpoint [string first {shell_routed_c} $source]
+        # Only a written configuration checkpoint counts; an application may
+        # open the shell's routed configuration as its input.
+        if {[regexp -indices {write_checkpoint -force "\$dcp_dir/config_[^"]*/shell_routed_c} \
+            $source match]} {
+            set first_routed_checkpoint [lindex $match 0]
+        }
     }
     if {$first_routed_checkpoint < 0 || $first_validation < 0 || $first_validation > $first_routed_checkpoint} {
         puts stderr "$path publishes a final routed checkpoint before validation"

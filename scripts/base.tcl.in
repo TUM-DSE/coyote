@@ -70,6 +70,10 @@ set cfg(static_lock)            ${STATIC_LOCK}
 set cfg(build_shell)            ${BUILD_SHELL}
 set cfg(build_app)              ${BUILD_APP}
 set cfg(validate_region_layout) ${VALIDATE_REGION_LAYOUT}
+# Empty: an application build implements every region. Otherwise only these
+# regions are implemented; the others keep the shell's routed modules.
+set cfg(app_rebuild_regions)    [list ${APP_REBUILD_REGIONS_TCL}]
+set cfg(app_write_full_image)   ${APP_WRITE_FULL_IMAGE}
 set cfg(load_apps)              ${LOAD_APPS}
 set cfg(n_hchan)                ${N_HCHAN}
 set cfg(n_schan)                ${N_SCHAN}

@@ -363,6 +363,14 @@ set(EN_TIMING_CHECK 0 CACHE STRING "Generate routed timing reports")
 set(REQUIRE_APPLICATION_PARTITION_LAYOUT OFF CACHE BOOL "Fail when linked application partition DFX checks report violations")
 set(REQUIRE_PR_VERIFY OFF CACHE BOOL "Fail when native PR verification reports incompatibility or warnings")
 
+# Application builds against a routed multi-region shell. Empty: implement every
+# region against the locked shell (all regions are placed and routed again).
+# Otherwise: a list of region indices (separated by ';' or ',') to implement.
+# Every other region keeps the module, placement, and routing of the shell's
+# routed configuration 0, locked, and only the listed regions' images are written.
+set(APP_REBUILD_REGIONS "" CACHE STRING "Application regions to implement; empty implements all regions")
+set(APP_WRITE_FULL_IMAGE OFF CACHE BOOL "Also write a full device image of each application configuration")
+
 # Optional immutable physical phase invocation. These inputs are deliberately
 # explicit so a package can reopen one predecessor DCP without falling back to
 # synthesis or a later implementation phase.
@@ -969,6 +977,47 @@ macro(_validate_external_dynamic_service)
         if(NOT N_STRM_AXI EQUAL 1)
             message(FATAL_ERROR "Service-aware integration simulation currently supports N_STRM_AXI=1")
         endif()
+    endif()
+endmacro()
+
+# Normalizes APP_REBUILD_REGIONS into a sorted, space-separated index list
+# (APP_REBUILD_REGIONS_TCL). Requires the region
+# count of the shell, so it runs after the shell export is loaded.
+macro(_validate_application_rebuild_regions)
+    set(APP_REBUILD_REGIONS_TCL "")
+    if(NOT "${APP_REBUILD_REGIONS}" STREQUAL "")
+        if(NOT BUILD_APP OR NOT EN_PR OR NOT FPGA_ARCH STREQUAL "versal")
+            message(FATAL_ERROR "APP_REBUILD_REGIONS is supported only for Versal BUILD_APP=1 EN_PR=1 builds")
+        endif()
+        if(NOT N_CONFIG EQUAL 1)
+            message(FATAL_ERROR "APP_REBUILD_REGIONS requires exactly one application configuration")
+        endif()
+        string(REPLACE "," ";" _rebuild_regions "${APP_REBUILD_REGIONS}")
+        string(REPLACE " " ";" _rebuild_regions "${_rebuild_regions}")
+        list(REMOVE_ITEM _rebuild_regions "")
+        set(_rebuild_checked "")
+        foreach(_region IN LISTS _rebuild_regions)
+            if(NOT _region MATCHES "^(0|[1-9][0-9]*)$" OR NOT _region LESS N_REGIONS)
+                message(FATAL_ERROR "APP_REBUILD_REGIONS entry '${_region}' is not a region index below N_REGIONS=${N_REGIONS}")
+            endif()
+            if(_region IN_LIST _rebuild_checked)
+                message(FATAL_ERROR "APP_REBUILD_REGIONS lists region ${_region} more than once")
+            endif()
+            list(APPEND _rebuild_checked "${_region}")
+        endforeach()
+        if(_rebuild_checked STREQUAL "")
+            message(FATAL_ERROR "APP_REBUILD_REGIONS must list at least one region")
+        endif()
+        list(SORT _rebuild_checked COMPARE NATURAL)
+        string(REPLACE ";" " " APP_REBUILD_REGIONS_TCL "${_rebuild_checked}")
+    endif()
+    if(APP_WRITE_FULL_IMAGE)
+        if(NOT BUILD_APP OR NOT EN_PR OR NOT FPGA_ARCH STREQUAL "versal")
+            message(FATAL_ERROR "APP_WRITE_FULL_IMAGE is supported only for Versal BUILD_APP=1 EN_PR=1 builds")
+        endif()
+        set(APP_WRITE_FULL_IMAGE 1)
+    else()
+        set(APP_WRITE_FULL_IMAGE 0)
     endif()
 endmacro()
 
@@ -1820,6 +1869,7 @@ macro(validation_checks_hw)
     endif()
     _validate_external_dynamic_service()
     _validate_coprocessor_interface()
+    _validate_application_rebuild_regions()
 endmacro()
 
 # Load applications
@@ -2183,6 +2233,10 @@ macro(gen_dep_lists)
             ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_partition_pins_c${i}.json
             ${CMAKE_BINARY_DIR}/reports/config_${i}/app_link_integrity_c${i}.json
             ${CMAKE_BINARY_DIR}/reports/config_${i}/application_partition_drc.rpt)
+        if(BUILD_APP AND NOT "${APP_REBUILD_REGIONS_TCL}" STREQUAL "")
+            list(APPEND DEP_APP_LINK_EVIDENCE
+                ${CMAKE_BINARY_DIR}/reports/config_${i}/app_retained_regions_link_c${i}.json)
+        endif()
     endforeach()
     set(DEP_DCP_APP_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/app_link_complete)
     set(DEP_DCP_DYN_LINK_COMPLETION ${CMAKE_BINARY_DIR}/checkpoints/dynamic_link_complete)
@@ -2273,6 +2327,14 @@ macro(gen_dep_lists)
             else()
                 foreach(i RANGE ${NN_CONFIG})
                     foreach(j RANGE ${NN_REGIONS})
+                        # An application implementing only some regions
+                        # writes images only for those.
+                        if(BUILD_APP AND NOT "${APP_REBUILD_REGIONS_TCL}" STREQUAL "")
+                            string(REPLACE " " ";" _image_regions "${APP_REBUILD_REGIONS_TCL}")
+                            if(NOT j IN_LIST _image_regions)
+                                continue()
+                            endif()
+                        endif()
                         list(APPEND DEP_DCP_LIST_BGEN
                             ${CMAKE_BINARY_DIR}/bitstreams/config_${i}/vfpga_c${i}_${j}.pdi
                             ${CMAKE_BINARY_DIR}/bitstreams/config_${i}/vfpga_c${i}_${j}.ltx
@@ -2281,6 +2343,15 @@ macro(gen_dep_lists)
                     if(BUILD_APP)
                         list(APPEND DEP_DCP_LIST_BGEN
                             ${CMAKE_BINARY_DIR}/reports/config_${i}/native_pr_verify.rpt)
+                        if(NOT "${APP_REBUILD_REGIONS_TCL}" STREQUAL "")
+                            list(APPEND DEP_DCP_LIST_BGEN
+                                ${CMAKE_BINARY_DIR}/reports/config_${i}/app_retained_regions_c${i}.json)
+                        endif()
+                        if(APP_WRITE_FULL_IMAGE)
+                            list(APPEND DEP_DCP_LIST_BGEN
+                                ${CMAKE_BINARY_DIR}/bitstreams/config_${i}/full_image/cyt_top.pdi
+                                ${CMAKE_BINARY_DIR}/bitstreams/config_${i}/full_image/cyt_top.ltx)
+                        endif()
                     endif()
                 endforeach()
             endif()
