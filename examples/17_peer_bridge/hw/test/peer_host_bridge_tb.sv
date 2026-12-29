@@ -86,6 +86,7 @@ module tb;
     assign app_out[0].tlast = 1'b0; assign app_in[0].tready = 1'b1;
     assign host_out[0].tready = 1'b1;
 
+    int errors = 0;
     task automatic read64(input logic [11:0] address, output logic [63:0] data);
         @(negedge aclk);
         control.araddr = address; control.arvalid = 1'b1;
@@ -94,14 +95,18 @@ module tb;
         control.arvalid = 1'b0; control.rready = 1'b1;
         while (!control.rvalid) @(negedge aclk);
         data = control.rdata;
+        if (control.rresp != 2'b00) begin
+            $display("ERROR read %h answered %b", address, control.rresp); errors++;
+        end
         @(posedge aclk); @(negedge aclk);
         control.rready = 1'b0;
     endtask
-    task automatic write64(input logic [11:0] address, input logic [63:0] data);
+    task automatic write64(input logic [11:0] address, input logic [63:0] data,
+                           input logic [7:0] strb = 8'hff);
         logic aw_done, w_done;
         @(negedge aclk);
         control.awaddr = address; control.awvalid = 1'b1;
-        control.wdata = data; control.wstrb = '1; control.wvalid = 1'b1;
+        control.wdata = data; control.wstrb = strb; control.wvalid = 1'b1;
         aw_done = 1'b0; w_done = 1'b0;
         while (!(aw_done && w_done)) begin
             @(posedge aclk);
@@ -113,12 +118,14 @@ module tb;
         end
         control.bready = 1'b1;
         while (!control.bvalid) @(negedge aclk);
+        if (control.bresp != 2'b00) begin
+            $display("ERROR write %h answered %b", address, control.bresp); errors++;
+        end
         @(posedge aclk); @(negedge aclk);
         control.bready = 1'b0;
     endtask
 
     localparam int FRAMES = 20;
-    int errors = 0;
     int received = 0;
     // Frame k: k+1 beats, the final one with k+1 bytes; byte i of beat j = k*16+j+i.
     function automatic logic [7:0] pattern(input int k, input int j, input int i);
@@ -193,6 +200,22 @@ module tb;
         end
         write64(12'h080, 64'h100);
         read64(12'h068, value); if (value != 0) begin $display("ERROR log clear"); errors++; end
+        // Unused offsets, including those next to the registers, read as
+        // zero without an error; access counters count every transaction.
+        read64(12'h0a0, prev_tx);
+        read64(12'h0b8, value); if (value != 0) begin $display("ERROR unused 0x0b8 %h", value); errors++; end
+        read64(12'h800, value); if (value != 0) begin $display("ERROR unused 0x800 %h", value); errors++; end
+        read64(12'h0a0, value);
+        if (value != prev_tx + 3) begin $display("ERROR control reads %0d after %0d", value, prev_tx); errors++; end
+        read64(12'h0a8, prev_tx);
+        write64(12'h0b0, 64'h1f);
+        write64(12'h080, 64'h1c, 8'h00);
+        read64(12'h080, value); if (value != 0) begin $display("ERROR unstrobed write changed control %h", value); errors++; end
+        write64(12'h080, 64'h1c, 8'h01);
+        read64(12'h080, value); if (value != 64'h1c) begin $display("ERROR strobed write control %h", value); errors++; end
+        write64(12'h080, 64'h0);
+        read64(12'h0a8, value);
+        if (value != prev_tx + 4) begin $display("ERROR control writes %0d after %0d", value, prev_tx); errors++; end
         if (errors != 0) $fatal(1, "peer_host_bridge_tb FAILED (%0d)", errors);
         $display("PASS peer_host_bridge_tb");
         $finish;

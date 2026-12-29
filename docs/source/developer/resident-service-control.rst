@@ -73,3 +73,11 @@ other service-control operations and reconfiguration.
 C++ callers can use ``coyote::cResidentServiceControl``. Service libraries
 should wrap that transport in typed commands rather than expose their register
 layout as a public API.
+
+A host access can reach the service as one of several AXI-Lite transactions
+that the shell interconnect makes from one wide bus transfer, alongside
+transactions to neighbouring words (zero-strobe writes, reads whose data is
+discarded). An error response to any of them fails the host access, so a
+service register block should answer every offset in its page with OKAY: unused
+offsets read as zero and ignore writes. Writes should apply only their strobed
+bytes, and reads should not have side effects.

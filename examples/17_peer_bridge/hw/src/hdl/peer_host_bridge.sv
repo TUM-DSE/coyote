@@ -37,6 +37,13 @@ import coyote_peer_pkg::*;
 //   0x088  transmit log entry at the read index: first-beat cycle
 //   0x090  receive log entry at the read index: first-beat cycle
 //   0x098  receive log entry at the read index: last-beat cycle
+//   0x0a0  control reads received (AXI4-Lite read transactions)
+//   0x0a8  control writes received (AXI4-Lite write transactions)
+//
+// Unused offsets read as zero and ignore writes, and every write applies only
+// its strobed bytes. The host may reach the window through a wider bus that
+// accesses the neighbouring words of a register as well; a decode error on a
+// neighbour would then fail the host's access to the register itself.
 module peer_host_bridge #(
     parameter int LOG_DEPTH = 4096
 ) (
@@ -156,9 +163,8 @@ module peer_host_bridge #(
 
     logic [11:0] read_address;
     logic [63:0] read_data;
-    logic read_error;
+    logic [63:0] control_reads, control_writes;
     always_comb begin
-        read_error = 1'b0;
         read_data = '0;
         case ({read_address[11:3], 3'b000})
             12'h000: read_data = {32'h50425247, 16'd1, 16'(LOG_DEPTH)};
@@ -181,7 +187,9 @@ module peer_host_bridge #(
             12'h088: read_data = tx_entry;
             12'h090: read_data = rx_entry[63:0];
             12'h098: read_data = rx_entry[127:64];
-            default: read_error = 1'b1;
+            12'h0a0: read_data = control_reads;
+            12'h0a8: read_data = control_writes;
+            default: read_data = '0;
         endcase
     end
 
@@ -190,17 +198,19 @@ module peer_host_bridge #(
         if (!aresetn) begin
             read_stage <= '0;
             s_axi_ctrl.rvalid <= 1'b0;
+            control_reads <= '0;
         end else begin
             if (s_axi_ctrl.rvalid && s_axi_ctrl.rready)
                 s_axi_ctrl.rvalid <= 1'b0;
             if (s_axi_ctrl.arvalid && s_axi_ctrl.arready) begin
                 read_address <= s_axi_ctrl.araddr[11:0];
                 read_stage <= 2'd1;
+                control_reads <= control_reads + 1'b1;
             end else if (read_stage == 2'd1) begin
                 read_stage <= 2'd2;
             end else if (read_stage == 2'd2) begin
                 s_axi_ctrl.rdata <= read_data;
-                s_axi_ctrl.rresp <= read_error ? 2'b10 : 2'b00;
+                s_axi_ctrl.rresp <= 2'b00;
                 s_axi_ctrl.rvalid <= 1'b1;
                 read_stage <= 2'd0;
             end
@@ -211,6 +221,13 @@ module peer_host_bridge #(
     logic aw_held, w_held;
     logic [11:0] write_address;
     logic [63:0] write_data;
+    logic [7:0] write_strb;
+    logic [15:0] log_index_written;
+    always_comb begin
+        log_index_written = 16'(log_index);
+        if (write_strb[0]) log_index_written[7:0] = write_data[7:0];
+        if (write_strb[1]) log_index_written[15:8] = write_data[15:8];
+    end
     always_ff @(posedge aclk) begin
         if (!aresetn) begin
             aw_held <= 1'b0;
@@ -219,6 +236,7 @@ module peer_host_bridge #(
             control_q <= '0;
             clear_logs <= 1'b0;
             log_index <= '0;
+            control_writes <= '0;
         end else begin
             clear_logs <= 1'b0;
             if (s_axi_ctrl.bvalid && s_axi_ctrl.bready)
@@ -230,19 +248,21 @@ module peer_host_bridge #(
             if (s_axi_ctrl.wvalid && s_axi_ctrl.wready) begin
                 w_held <= 1'b1;
                 write_data <= s_axi_ctrl.wdata;
+                write_strb <= s_axi_ctrl.wstrb;
             end
             if (aw_held && w_held && !s_axi_ctrl.bvalid) begin
                 aw_held <= 1'b0;
                 w_held <= 1'b0;
                 s_axi_ctrl.bvalid <= 1'b1;
                 s_axi_ctrl.bresp <= 2'b00;
+                control_writes <= control_writes + 1'b1;
                 case ({write_address[11:3], 3'b000})
-                    12'h078: log_index <= write_data[LOG_W-1:0];
+                    12'h078: log_index <= log_index_written[LOG_W-1:0];
                     12'h080: begin
-                        control_q <= write_data[4:0];
-                        clear_logs <= write_data[8];
+                        if (write_strb[0]) control_q <= write_data[4:0];
+                        if (write_strb[1]) clear_logs <= write_data[8];
                     end
-                    default: s_axi_ctrl.bresp <= 2'b10;
+                    default: ;
                 endcase
             end
         end
@@ -255,5 +275,7 @@ module peer_host_bridge #(
             $fatal(1, "peer_host_bridge supports one peer link");
         if ((LOG_DEPTH & (LOG_DEPTH - 1)) != 0)
             $fatal(1, "peer_host_bridge LOG_DEPTH must be a power of two");
+        if (LOG_DEPTH > 65536)
+            $fatal(1, "peer_host_bridge LOG_DEPTH must fit the 16-bit log index");
     end
 endmodule
