@@ -42,7 +42,13 @@ JOBS=$(nproc)
 KMAKE=(make -C "$KSRC" O="$KB" ARCH=arm64 CROSS_COMPILE="$LX" -j"$JOBS")
 mkdir -p "$OUT" "$KB"
 
-echo "*** [1/3] kernel (xilinx_defconfig + linux.fragment)"
+echo "*** [1/3] kernel (xilinx_defconfig + linux.fragment, linux-patches/)"
+# Kernel patches (the coyote,mmio-window driver), applied once to the clone.
+for p in "$HERE"/linux-patches/*.patch; do
+    [[ -e "$p" ]] || continue
+    patch -d "$KSRC" -p1 -R -s -f --dry-run < "$p" >/dev/null 2>&1 && continue
+    patch -d "$KSRC" -p1 -s < "$p"
+done
 "${KMAKE[@]}" xilinx_defconfig
 "$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KB" "$KB/.config" "$HERE/linux.fragment"
 "${KMAKE[@]}" olddefconfig
