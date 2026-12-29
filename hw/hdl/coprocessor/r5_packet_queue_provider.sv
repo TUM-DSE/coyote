@@ -786,13 +786,13 @@ module r5_packet_queue_provider #(
         rx_memory_read_address =
             PACKET_MEMORY_ADDR_BITS'(tx_memory_index(rx_head, beat_index));
 
+        // Reads are speculative: read data is consumed only when
+        // tx_memory_read_pending is set, which keeps the fault and abort
+        // qualification of the response handshake off the memory ports.
         tx_memory_read_enable =
-            (!tx_output_valid && !tx_memory_read_pending &&
-             tx_count != 0 && !provider_abort) ||
-            (m_axis_response_tvalid && m_axis_response_tready &&
-             !m_axis_response_tlast);
-        if (m_axis_response_tvalid && m_axis_response_tready &&
-            !m_axis_response_tlast)
+            (!tx_output_valid && !tx_memory_read_pending && tx_count != 0) ||
+            (tx_output_valid && m_axis_response_tready && !m_axis_response_tlast);
+        if (tx_output_valid && m_axis_response_tready && !m_axis_response_tlast)
             tx_memory_read_address = PACKET_MEMORY_ADDR_BITS'(
                 tx_memory_index(tx_head, tx_output_beat + 1'b1));
         else
