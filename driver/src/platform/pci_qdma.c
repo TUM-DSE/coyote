@@ -25,6 +25,87 @@ static uint32_t current_device = 0;
 
 #define QDMA_CTX_BUSY_TIMEOUT_US 1000000
 
+/*
+ * CPM5 H2C read tuning (config-only; no RTL change).
+ *
+ * On the V80 CPM5 QDMA, H2C-ST reads fault with the sticky QDMA error FAB_THR_LOG 0x53 when too many
+ * completion beats are in flight. On the 652nng shell the robust configuration is one outstanding H2C read
+ * request with MaxReadReq 128 (cpm5_h2c_req_thresh 1, cpm5_h2c_mrrs 128). Clean there for 64..4096 B single
+ * reads and for 1,000 sustained reads each at 448 B and 808 B. Other settings faulted at 500..1024 B.
+ *
+ * H2C_REQ_THROT_PCIE (BAR CSR 0xE24) fields per PG347 (H2C Request Throttle PCIe): EN_REQ[31],
+ * REQ_TH[30:19], EN_DATA[18], DATA_TH[17:0]. The write and read-back follow AMD's
+ * eqdma_cpm5_set_perf_opt() (qdma_access/eqdma_cpm5_access/eqdma_cpm5_access.c). AMD programs
+ * EN_REQ 1, REQ_TH 192 and DATA_TH 57344. This driver uses only the thresholds given by the module
+ * parameters; a field whose parameter is 0 keeps its reset value.
+ *
+ * Module parameters (the defaults are the tested configuration):
+ *   cpm5_h2c_mrrs         endpoint PCIe MaxReadReq in bytes, 128..4096 (power of two). 0 restores 512.
+ *   cpm5_h2c_req_thresh   H2C request throttle: EN_REQ 1 and REQ_TH = value, 1..4095. 0 keeps EN_REQ 0 and
+ *                         REQ_TH at its reset value (512).
+ *   cpm5_h2c_data_thresh  H2C data throttle: EN_DATA 1 and DATA_TH = value in bytes, 1..262143. 0 keeps EN_DATA 0
+ *                         and DATA_TH at its reset value (65536).
+ *   Both thresholds 0: H2C_REQ_THROT_PCIE is not written (the pre-change behaviour).
+ */
+static uint cpm5_h2c_mrrs = CPM5_H2C_MRRS_DEFAULT;
+module_param(cpm5_h2c_mrrs, uint, 0000);
+MODULE_PARM_DESC(cpm5_h2c_mrrs, "CPM5 endpoint PCIe MaxReadReq in bytes (128..4096, power of two); 0 restores 512");
+
+static uint cpm5_h2c_req_thresh = CPM5_H2C_REQ_THRESH_DEFAULT;
+module_param(cpm5_h2c_req_thresh, uint, 0000);
+MODULE_PARM_DESC(cpm5_h2c_req_thresh, "CPM5 H2C_REQ_THROT_PCIE request threshold (1..4095, sets EN_REQ); 0 keeps EN_REQ 0 and REQ_TH 512");
+
+static uint cpm5_h2c_data_thresh = CPM5_H2C_DATA_THRESH_DEFAULT;
+module_param(cpm5_h2c_data_thresh, uint, 0000);
+MODULE_PARM_DESC(cpm5_h2c_data_thresh, "CPM5 H2C_REQ_THROT_PCIE data threshold in bytes (1..262143, sets EN_DATA); 0 keeps EN_DATA 0 and DATA_TH 65536");
+
+// Returns true when all module parameters are in range; pci_probe refuses to bind otherwise
+static bool cpm5_h2c_params_valid(void) {
+    uint32_t mrrs = cpm5_h2c_mrrs;
+    bool mrrs_ok = (mrrs == 0) || (mrrs >= 128 && mrrs <= 4096 && (mrrs & (mrrs - 1)) == 0);
+    bool req_ok = cpm5_h2c_req_thresh <= QDMA_H2C_REQ_THROT_REQ_TH_MASK;
+    bool data_ok = cpm5_h2c_data_thresh <= QDMA_H2C_REQ_THROT_DATA_TH_MASK;
+    return mrrs_ok && req_ok && data_ok;
+}
+
+// Programs H2C_REQ_THROT_PCIE from cpm5_h2c_req_thresh and cpm5_h2c_data_thresh (see the comment above)
+static void cpm5_h2c_set_throttle(struct bus_driver_data *bd_data) {
+    struct pci_dev *pdev = bd_data->pci_dev;
+    void __iomem *reg = bd_data->bar[BAR_DMA_CONFIG] + QDMA_H2C_REQ_THROT_PCIE_REG;
+    uint32_t before, wanted, readback;
+
+    if (!cpm5_h2c_req_thresh && !cpm5_h2c_data_thresh) {
+        return;
+    }
+
+    if (cpm5_h2c_req_thresh) {
+        wanted = QDMA_H2C_REQ_THROT_EN_REQ |
+                 ((cpm5_h2c_req_thresh & QDMA_H2C_REQ_THROT_REQ_TH_MASK) << QDMA_H2C_REQ_THROT_REQ_TH_SHIFT);
+    } else {
+        wanted = QDMA_H2C_REQ_THROT_REQ_TH_RESET << QDMA_H2C_REQ_THROT_REQ_TH_SHIFT;
+    }
+    if (cpm5_h2c_data_thresh) {
+        wanted |= QDMA_H2C_REQ_THROT_EN_DATA | (cpm5_h2c_data_thresh & QDMA_H2C_REQ_THROT_DATA_TH_MASK);
+    } else {
+        wanted |= QDMA_H2C_REQ_THROT_DATA_TH_RESET;
+    }
+
+    before = ioread32(reg);
+    iowrite32(wanted, reg);
+    readback = ioread32(reg);
+
+    dev_info(&pdev->dev, "H2C_REQ_THROT_PCIE (0xE24): before 0x%08x, wrote 0x%08x, read back 0x%08x (EN_REQ %u, REQ_TH %u, EN_DATA %u, DATA_TH %u)\n",
+        before, wanted, readback,
+        (readback & QDMA_H2C_REQ_THROT_EN_REQ) ? 1U : 0U,
+        (readback >> QDMA_H2C_REQ_THROT_REQ_TH_SHIFT) & QDMA_H2C_REQ_THROT_REQ_TH_MASK,
+        (readback & QDMA_H2C_REQ_THROT_EN_DATA) ? 1U : 0U,
+        readback & QDMA_H2C_REQ_THROT_DATA_TH_MASK);
+
+    if (readback != wanted) {
+        dev_err(&pdev->dev, "H2C_REQ_THROT_PCIE readback 0x%08x does not match the written value 0x%08x\n", readback, wanted);
+    }
+}
+
 static int qdma_issue_ctx_cmd(struct bus_driver_data *bd_data, uint32_t reg_val, const char *op);
 
 void assign_device_id(struct bus_driver_data *bd_data) {
@@ -793,6 +874,11 @@ int pci_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
     int ret_val = 0;
     dbg_info("probe (pdev = 0x%p, pci_id = 0x%p)\n", pdev, id);
 
+    if (!cpm5_h2c_params_valid()) {
+        dev_err(&pdev->dev, "invalid cpm5_h2c_mrrs (%u) or cpm5_h2c_data_thresh (%u)\n", cpm5_h2c_mrrs, cpm5_h2c_data_thresh);
+        return -EINVAL;
+    }
+
     // Allocate memory for the device instance
     struct bus_driver_data *bd_data = devm_kzalloc(&pdev->dev, sizeof(struct bus_driver_data), GFP_KERNEL);
     if (!bd_data) {
@@ -825,7 +911,13 @@ int pci_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
     // PCI capabilities and properties
 	pci_enable_capability(pdev, PCI_EXP_DEVCTL_RELAX_EN);
 	pci_enable_capability(pdev, PCI_EXP_DEVCTL_EXT_TAG);
-	pcie_set_readrq(pdev, 512);
+	// CPM5 H2C read tuning: endpoint MaxReadReq, see cpm5_h2c_mrrs above
+	ret_val = pcie_set_readrq(pdev, cpm5_h2c_mrrs ? cpm5_h2c_mrrs : CPM5_H2C_MRRS_LEGACY);
+	if (ret_val) {
+		dev_err(&pdev->dev, "could not set PCIe MaxReadReq\n");
+		goto err_irq_en;
+	}
+	dev_info(&pdev->dev, "endpoint MaxReadReq %d B\n", pcie_get_readrq(pdev));
     pci_set_master(pdev);
 
     // Check MSI-X is supported
@@ -866,6 +958,9 @@ int pci_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
     // Memory map registers into the kernel space
     bd_data->stat_cnfg = ioremap(bd_data->bar_phys_addr[BAR_STAT_CONFIG] + FPGA_STAT_CNFG_OFFS, FPGA_STAT_CNFG_SIZE);
     bd_data->shell_cnfg = ioremap(bd_data->bar_phys_addr[BAR_SHELL_CONFIG] + FPGA_SHELL_CNFG_OFFS, FPGA_SHELL_CNFG_SIZE);
+
+    // CPM5 H2C read throttle, programmed before any H2C queue or MM engine is enabled
+    cpm5_h2c_set_throttle(bd_data);
 
     // Set-up the QDMA queues
     ret_val = enable_queues(bd_data);
