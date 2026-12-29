@@ -1195,23 +1195,27 @@ proc cr_bd_design_static { parentCell } {
   connect_bd_net [get_bd_pins versal_cips_0/noc_pmc_axi_axi0_clk] [get_bd_pins axi_noc_0/aclk4]
 
   # M_AXI_LPD is enabled by the optional R5 platform or the AMC and must be
-  # clocked.
+  # clocked. Every R5 access to the PL crosses this port, so without the AMC
+  # (whose GCQ path is built on the 33 MHz pl0_ref_clk) the R5 path runs on the
+  # 250 MHz pl2_ref_clk. On pl0_ref_clk one R5 load/store through the two
+  # SmartConnects cost about 1.3 us.
+  set r5_lpd_clk [expr {$amc_enabled ? "pl0_ref_clk" : "pl2_ref_clk"}]
   if {$r5_platform_enabled || $amc_enabled} {
-    connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins versal_cips_0/m_axi_lpd_aclk]
+    connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins versal_cips_0/m_axi_lpd_aclk]
   }
   if {$amc_enabled} {
     connect_bd_net [get_bd_pins versal_cips_0/lpd_axi_noc_clk] [get_bd_pins axi_noc_0/aclk5]
   }
 
   if {$r5_platform_enabled} {
-    connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins r5_scratch_interconnect/aclk]
-    connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins r5_scratch_ctrl/s_axi_aclk]
-    connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins proc_sys_reset_r5/slowest_sync_clk]
+    connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins r5_scratch_interconnect/aclk]
+    connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins r5_scratch_ctrl/s_axi_aclk]
+    connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins proc_sys_reset_r5/slowest_sync_clk]
     connect_bd_net [get_bd_pins versal_cips_0/pl0_resetn] [get_bd_pins proc_sys_reset_r5/ext_reset_in]
     connect_bd_net [get_bd_pins proc_sys_reset_r5/peripheral_aresetn] [get_bd_pins r5_scratch_interconnect/aresetn]
     connect_bd_net [get_bd_pins proc_sys_reset_r5/peripheral_aresetn] [get_bd_pins r5_scratch_ctrl/s_axi_aresetn]
     if {$r5_provider_enabled} {
-      connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins r5_provider_clock_converter/aclk]
+      connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins r5_provider_clock_converter/aclk]
       connect_bd_net [get_bd_pins clk_wiz_0/clk_out1] [get_bd_pins r5_provider_clock_converter/aclk1]
       connect_bd_net [get_bd_pins proc_sys_reset_r5/peripheral_aresetn] [get_bd_pins r5_provider_clock_converter/aresetn]
     }
