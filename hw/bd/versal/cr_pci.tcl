@@ -53,6 +53,9 @@ proc cr_bd_design_static { parentCell } {
   set r5_provider_enabled [expr {
     [info exists cnfg(en_v80_r5_provider)] && $cnfg(en_v80_r5_provider) eq 1
   }]
+  set r5_direct_enabled [expr {
+    [info exists cnfg(en_rpu_direct_ctrl)] && $cnfg(en_rpu_direct_ctrl) eq 1
+  }]
 
   # DDR4 and its NoC route are needed INDEPENDENTLY by two consumers: the AMC
   # (R5 code at 0x4000_0000 + shared memory at 0x0010_0000) and the APU (Linux
@@ -192,6 +195,17 @@ proc cr_bd_design_static { parentCell } {
     ] $r5_provider
   }
 
+  if {$r5_direct_enabled} {
+    # Direct R5 window (8 KiB) onto the co-processor accelerator port, clock-converted in static.
+    set r5_direct [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 r5_direct ]
+    set_property -dict [ list \
+      CONFIG.ADDR_WIDTH {32} \
+      CONFIG.DATA_WIDTH {32} \
+      CONFIG.PROTOCOL {AXI4LITE} \
+      CONFIG.READ_WRITE_MODE {READ_WRITE} \
+    ] $r5_direct
+  }
+
   # Debug Hub IP control
   set axi_debug_hub [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 axi_debug_hub ]
   set_property -dict [ list \
@@ -253,6 +267,9 @@ proc cr_bd_design_static { parentCell } {
   set xclk_busif "m_axis_h2c:s_axis_c2h:axi_cnfg:axi_main:axi_debug_hub"
   if {$r5_provider_enabled} {
     append xclk_busif ":r5_provider"
+  }
+  if {$r5_direct_enabled} {
+    append xclk_busif ":r5_direct"
   }
   set_property -dict [ list \
     CONFIG.ASSOCIATED_BUSIF $xclk_busif \
@@ -788,7 +805,7 @@ proc cr_bd_design_static { parentCell } {
 
     set r5_scratch_interconnect [ create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 r5_scratch_interconnect ]
     set_property CONFIG.NUM_SI {1} $r5_scratch_interconnect
-    set_property CONFIG.NUM_MI [expr {$r5_provider_enabled ? 2 : 1}] $r5_scratch_interconnect
+    set_property CONFIG.NUM_MI [expr {1 + ($r5_provider_enabled ? 1 : 0) + ($r5_direct_enabled ? 1 : 0)}] $r5_scratch_interconnect
     if {$r5_provider_enabled} {
       # Versal does not support the discrete AXI Clock Converter IP. Use the
       # architecture's supported two-clock SmartConnect CDC, keeping width and
@@ -799,6 +816,14 @@ proc cr_bd_design_static { parentCell } {
         CONFIG.NUM_MI {1} \
         CONFIG.NUM_CLKS {2} \
       ] $r5_provider_clock_converter
+    }
+    if {$r5_direct_enabled} {
+      set r5_direct_clock_converter [ create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 r5_direct_clock_converter ]
+      set_property -dict [list \
+        CONFIG.NUM_SI {1} \
+        CONFIG.NUM_MI {1} \
+        CONFIG.NUM_CLKS {2} \
+      ] $r5_direct_clock_converter
     }
     set r5_scratch_ctrl [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_bram_ctrl:4.1 r5_scratch_ctrl ]
     set_property -dict [list \
@@ -1137,6 +1162,10 @@ proc cr_bd_design_static { parentCell } {
       connect_bd_intf_net [get_bd_intf_pins r5_scratch_interconnect/M01_AXI] [get_bd_intf_pins r5_provider_clock_converter/S00_AXI]
       connect_bd_intf_net [get_bd_intf_pins r5_provider_clock_converter/M00_AXI] [get_bd_intf_ports r5_provider]
     }
+    if {$r5_direct_enabled} {
+      connect_bd_intf_net [get_bd_intf_pins r5_scratch_interconnect/M02_AXI] [get_bd_intf_pins r5_direct_clock_converter/S00_AXI]
+      connect_bd_intf_net [get_bd_intf_pins r5_direct_clock_converter/M00_AXI] [get_bd_intf_ports r5_direct]
+    }
   }
 ########################################################################################################
 # Create port connections
@@ -1218,6 +1247,11 @@ proc cr_bd_design_static { parentCell } {
       connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins r5_provider_clock_converter/aclk]
       connect_bd_net [get_bd_pins clk_wiz_0/clk_out1] [get_bd_pins r5_provider_clock_converter/aclk1]
       connect_bd_net [get_bd_pins proc_sys_reset_r5/peripheral_aresetn] [get_bd_pins r5_provider_clock_converter/aresetn]
+    }
+    if {$r5_direct_enabled} {
+      connect_bd_net [get_bd_pins versal_cips_0/$r5_lpd_clk] [get_bd_pins r5_direct_clock_converter/aclk]
+      connect_bd_net [get_bd_pins clk_wiz_0/clk_out1] [get_bd_pins r5_direct_clock_converter/aclk1]
+      connect_bd_net [get_bd_pins proc_sys_reset_r5/peripheral_aresetn] [get_bd_pins r5_direct_clock_converter/aresetn]
     }
   }
 
@@ -1331,6 +1365,13 @@ proc cr_bd_design_static { parentCell } {
         -range $cnfg(v80_r5_provider_bytes) \
         -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_LPD] \
         [get_bd_addr_segs r5_provider/Reg] -force
+    }
+    if {$r5_direct_enabled} {
+      assign_bd_address \
+        -offset $cnfg(v80_rpu_direct_base) \
+        -range $cnfg(v80_rpu_direct_bytes) \
+        -target_address_space [get_bd_addr_spaces versal_cips_0/M_AXI_LPD] \
+        [get_bd_addr_segs r5_direct/Reg] -force
     }
   }
   

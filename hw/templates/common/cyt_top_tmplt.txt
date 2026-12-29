@@ -348,6 +348,9 @@ module cyt_top (
 {% if cnfg.en_v80_r5_provider %}
     AXI4L #(.AXI4L_DATA_BITS(32), .AXI4L_ADDR_BITS(32)) axi_r5_provider_st2sh ();
 {% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+    AXI4L #(.AXI4L_DATA_BITS(32), .AXI4L_ADDR_BITS(32)) axi_r5_direct_st2sh ();
+{% endif %}
 
 {% if cnfg.en_amc %}
     // Example 14 — vFPGA <-> R5 OCM channel. Reverse of axi_main: the SHELL is
@@ -456,6 +459,9 @@ module cyt_top (
         .m_axi_main(axi_main_st2sh),
 {% if cnfg.en_v80_r5_provider %}
         .m_axi_r5_provider(axi_r5_provider_st2sh),
+{% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+        .m_axi_r5_direct(axi_r5_direct_st2sh),
 {% endif %}
 
         .m_axis_dyn_out(axis_dyn_st2sh),
@@ -596,6 +602,27 @@ module cyt_top (
         .s_axi_r5_provider_wready(axi_r5_provider_st2sh.wready),
         .s_axi_r5_provider_wstrb(axi_r5_provider_st2sh.wstrb),
         .s_axi_r5_provider_wvalid(axi_r5_provider_st2sh.wvalid),
+{% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+        .s_axi_r5_direct_araddr(axi_r5_direct_st2sh.araddr),
+        .s_axi_r5_direct_arprot(axi_r5_direct_st2sh.arprot),
+        .s_axi_r5_direct_arready(axi_r5_direct_st2sh.arready),
+        .s_axi_r5_direct_arvalid(axi_r5_direct_st2sh.arvalid),
+        .s_axi_r5_direct_awaddr(axi_r5_direct_st2sh.awaddr),
+        .s_axi_r5_direct_awprot(axi_r5_direct_st2sh.awprot),
+        .s_axi_r5_direct_awready(axi_r5_direct_st2sh.awready),
+        .s_axi_r5_direct_awvalid(axi_r5_direct_st2sh.awvalid),
+        .s_axi_r5_direct_bready(axi_r5_direct_st2sh.bready),
+        .s_axi_r5_direct_bresp(axi_r5_direct_st2sh.bresp),
+        .s_axi_r5_direct_bvalid(axi_r5_direct_st2sh.bvalid),
+        .s_axi_r5_direct_rdata(axi_r5_direct_st2sh.rdata),
+        .s_axi_r5_direct_rready(axi_r5_direct_st2sh.rready),
+        .s_axi_r5_direct_rresp(axi_r5_direct_st2sh.rresp),
+        .s_axi_r5_direct_rvalid(axi_r5_direct_st2sh.rvalid),
+        .s_axi_r5_direct_wdata(axi_r5_direct_st2sh.wdata),
+        .s_axi_r5_direct_wready(axi_r5_direct_st2sh.wready),
+        .s_axi_r5_direct_wstrb(axi_r5_direct_st2sh.wstrb),
+        .s_axi_r5_direct_wvalid(axi_r5_direct_st2sh.wvalid),
 {% endif %}
     
     {% for i in range(0, cnfg.n_schan) %}

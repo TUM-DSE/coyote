@@ -26,6 +26,7 @@
           axis-decoupler = check "/tests/axis_decoupler/check.nix";
           local-copies = check "/tests/local_copies/check.nix";
           app-pr-ioctl = check "/tests/reconfig_app/check.nix";
+          rpu-direct-control = check "/tests/rpu_direct_control/check.nix";
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           driver-module = check "/tests/driver/check.nix";
         }

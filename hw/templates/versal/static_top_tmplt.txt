@@ -49,6 +49,10 @@ module static_top (
     // Clock-converted R5 provider control path
     AXI4L.m                                 m_axi_r5_provider,
 {% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+    // Clock-converted R5 direct control window
+    AXI4L.m                                 m_axi_r5_direct,
+{% endif %}
 
     // AXI debug hub control
     AXI4.m                                  m_axi_debug_hub,
@@ -303,6 +307,28 @@ module static_top (
         .r5_provider_wready(m_axi_r5_provider.wready),
         .r5_provider_wstrb(m_axi_r5_provider.wstrb),
         .r5_provider_wvalid(m_axi_r5_provider.wvalid),
+{% endif %}
+{% if cnfg.en_rpu_direct_ctrl %}
+        // R5 direct control window
+        .r5_direct_araddr(m_axi_r5_direct.araddr),
+        .r5_direct_arprot(m_axi_r5_direct.arprot),
+        .r5_direct_arready(m_axi_r5_direct.arready),
+        .r5_direct_arvalid(m_axi_r5_direct.arvalid),
+        .r5_direct_awaddr(m_axi_r5_direct.awaddr),
+        .r5_direct_awprot(m_axi_r5_direct.awprot),
+        .r5_direct_awready(m_axi_r5_direct.awready),
+        .r5_direct_awvalid(m_axi_r5_direct.awvalid),
+        .r5_direct_bready(m_axi_r5_direct.bready),
+        .r5_direct_bresp(m_axi_r5_direct.bresp),
+        .r5_direct_bvalid(m_axi_r5_direct.bvalid),
+        .r5_direct_rdata(m_axi_r5_direct.rdata),
+        .r5_direct_rready(m_axi_r5_direct.rready),
+        .r5_direct_rresp(m_axi_r5_direct.rresp),
+        .r5_direct_rvalid(m_axi_r5_direct.rvalid),
+        .r5_direct_wdata(m_axi_r5_direct.wdata),
+        .r5_direct_wready(m_axi_r5_direct.wready),
+        .r5_direct_wstrb(m_axi_r5_direct.wstrb),
+        .r5_direct_wvalid(m_axi_r5_direct.wvalid),
 {% endif %}
 
         // Shell configuration & control

@@ -38,6 +38,17 @@ independently. Invalid addresses terminate with ``DECERR``; expected empty,
 full, token, or generation races return a command result without causing an R5
 data abort.
 
+Direct accelerator window
+-------------------------
+
+The optional ``EN_RPU_DIRECT_CTRL=1`` option (requires ``EN_V80_R5_PLATFORM=1``
+and ``EN_V80_R5_PROVIDER=1``) adds an 8-KiB window at ``0x80020000`` that reaches
+the accelerator's coprocessor MMIO port directly, without the provider mailbox.
+The first 4 KiB hold a port identity (``+0x0``, ``+0x4``) and a scratch register
+(``+0x8``); the second 4 KiB map the accelerator 1:1 (``0x80021000`` is accelerator
+offset ``0x000``). One 32-bit R5 access is one 64-bit accelerator access. Other
+addresses answer DECERR. The mailbox stays available and shares the port.
+
 Lifecycle
 ---------
 
