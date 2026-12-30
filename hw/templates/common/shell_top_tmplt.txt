@@ -31,6 +31,8 @@ import lynxTypes::*;
 `include "axi_macros.svh"
 `include "lynx_macros.svh"
 
+{% set v80_gt0 = cnfg.fdev == 'v80' and ((cnfg.en_net and cnfg.en_net_0) or (cnfg.en_peer and cnfg.peer_qsfp == 0)) %}
+{% set v80_gt1 = cnfg.fdev == 'v80' and ((cnfg.en_net and cnfg.en_net_1) or (cnfg.en_peer and cnfg.peer_qsfp == 3)) %}
 module shell_top (
     // Shell clocks
     (* io_buffer_type = "none" *) input  logic                              xresetn,
@@ -262,12 +264,12 @@ module shell_top (
     (* io_buffer_type = "none" *)  input  logic                             gt1_refclk_p,
     (* io_buffer_type = "none" *)  input  logic                             gt1_refclk_n,
     {% endif %}
-    {% elif cnfg.en_net %}
+    {% elif v80_gt0 or v80_gt1 %}
     // V80: one GT pair, selected by the DCMAC index. EN_NET_0 -> DCMAC_X1Y1,
     // bank 209 (qsfp0). EN_NET_1 -> DCMAC_X0Y2, bank 111 (qsfp3). The serial
     // lanes need no LOCs (the quad anchors them); the refclk does — see
     // hw/constraints/v80/dynamic/impl/v80_shell_net_0.xdc.
-    {% if cnfg.en_net_0 %}
+    {% if v80_gt0 %}
     (* io_buffer_type = "none" *) input  logic[3:0]                         gt0_rxp_in,
     (* io_buffer_type = "none" *) input  logic[3:0]                         gt0_rxn_in,
     (* io_buffer_type = "none" *) output  logic[3:0]                        gt0_txp_out,
@@ -275,7 +277,7 @@ module shell_top (
     (* io_buffer_type = "none" *) input  logic                              gt0_refclk_p,
     (* io_buffer_type = "none" *) input  logic                              gt0_refclk_n,
     {% endif %}
-    {% if cnfg.en_net_1 %}
+    {% if v80_gt1 %}
     (* io_buffer_type = "none" *) input  logic[3:0]                         gt1_rxp_in,
     (* io_buffer_type = "none" *) input  logic[3:0]                         gt1_rxn_in,
     (* io_buffer_type = "none" *) output  logic[3:0]                        gt1_txp_out,
@@ -1193,6 +1195,44 @@ module shell_top (
 {% endif %}
     );
 
+{% if cnfg.en_peer %}
+    // ================-----------------------------------------------------------------
+    // PEER LINK: Aurora 64B/66B on V80 QSFP{{ cnfg.peer_qsfp }}, owned by the
+    // external dynamic service. The transceivers and the transport stay in
+    // the resident shell, so application reconfiguration does not touch the
+    // link.
+    // ================-----------------------------------------------------------------
+    AXI4S axis_peer_recv [N_PEER_LINKS] ();
+    AXI4S axis_peer_send [N_PEER_LINKS] ();
+    coyote_peer_pkg::peer_link_status_t [N_PEER_LINKS-1:0] peer_status;
+    coyote_peer_pkg::peer_link_control_t [N_PEER_LINKS-1:0] peer_control;
+
+    peer_backend_aurora_gtm inst_peer_backend (
+        .sys_clk        (xclk),
+        .aclk           (aclk),
+        .aresetn        (aresetn),
+{% if cnfg.peer_qsfp == 0 %}
+        .gt_refclk_p    (gt0_refclk_p),
+        .gt_refclk_n    (gt0_refclk_n),
+        .gt_rxp_in      (gt0_rxp_in),
+        .gt_rxn_in      (gt0_rxn_in),
+        .gt_txp_out     (gt0_txp_out),
+        .gt_txn_out     (gt0_txn_out),
+{% else %}
+        .gt_refclk_p    (gt1_refclk_p),
+        .gt_refclk_n    (gt1_refclk_n),
+        .gt_rxp_in      (gt1_rxp_in),
+        .gt_rxn_in      (gt1_rxn_in),
+        .gt_txp_out     (gt1_txp_out),
+        .gt_txn_out     (gt1_txn_out),
+{% endif %}
+        .m_axis_peer_recv(axis_peer_recv[0]),
+        .s_axis_peer_send(axis_peer_send[0]),
+        .peer_status    (peer_status[0]),
+        .peer_control   (peer_control[0])
+    );
+
+{% endif %}
 {% if cnfg.en_net %}
     // ================-----------------------------------------------------------------
     // NETWORK STACK
@@ -2149,6 +2189,12 @@ module shell_top (
         .m_aurora_tx(aurora_tx),
         .aurora_channel_up(aurora_channel_up),
         .aurora_lane_up(aurora_lane_up),
+{% endif %}
+{% if cnfg.en_peer %}
+        .s_axis_peer_recv(axis_peer_recv),
+        .m_axis_peer_send(axis_peer_send),
+        .peer_status(peer_status),
+        .peer_control(peer_control),
 {% endif %}
 {% if cnfg.en_wb %}
         .m_wback(wback),

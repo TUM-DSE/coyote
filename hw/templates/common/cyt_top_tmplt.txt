@@ -37,14 +37,16 @@ import lynxTypes::*;
 // ================-----------------------------------------------------------------
 // ================-----------------------------------------------------------------
 
+{% set v80_gt0 = cnfg.fdev == 'v80' and ((cnfg.en_net and cnfg.en_net_0) or (cnfg.en_peer and cnfg.peer_qsfp == 0)) %}
+{% set v80_gt1 = cnfg.fdev == 'v80' and ((cnfg.en_net and cnfg.en_net_1) or (cnfg.en_peer and cnfg.peer_qsfp == 3)) %}
 module cyt_top (
-{% if cnfg.fdev == 'v80' and cnfg.en_net %}
+{% if v80_gt0 or v80_gt1 %}
     // V80 QSFP56 cage, driven by the 200G DCMAC. EN_NET_0 uses GT 0
     // (DCMAC_X1Y1, bank 209 = qsfp0); EN_NET_1 uses GT 1 (DCMAC_X0Y2,
     // bank 111 = qsfp3). Exactly one is enabled. No qsfp*_ sideband pins:
     // on the V80 the cage's control and I2C belong to the AVED satellite
     // controller, not the PL.
-{% if cnfg.en_net_0 %}
+{% if v80_gt0 %}
     (* io_buffer_type = "none" *) input  wire[3:0]            gt0_rxp_in,
     (* io_buffer_type = "none" *) input  wire[3:0]            gt0_rxn_in,
     (* io_buffer_type = "none" *) output  wire[3:0]           gt0_txp_out,
@@ -52,7 +54,7 @@ module cyt_top (
     (* io_buffer_type = "none" *) input  wire                 gt0_refclk_p,
     (* io_buffer_type = "none" *) input  wire                 gt0_refclk_n,
 {% endif %}
-{% if cnfg.en_net_1 %}
+{% if v80_gt1 %}
     (* io_buffer_type = "none" *) input  wire[3:0]            gt1_rxp_in,
     (* io_buffer_type = "none" *) input  wire[3:0]            gt1_rxn_in,
     (* io_buffer_type = "none" *) output  wire[3:0]           gt1_txp_out,
@@ -688,9 +690,9 @@ module cyt_top (
         .gt1_refclk_p(gt1_refclk_p),
         .gt1_refclk_n(gt1_refclk_n),
     {% endif %}
-    {% elif cnfg.en_net %}
+    {% elif v80_gt0 or v80_gt1 %}
         // V80 DCMAC: whichever GT the selected DCMAC index drives
-    {% if cnfg.en_net_0 %}
+    {% if v80_gt0 %}
         .gt0_rxp_in(gt0_rxp_in),
         .gt0_rxn_in(gt0_rxn_in),
         .gt0_txp_out(gt0_txp_out),
@@ -698,7 +700,7 @@ module cyt_top (
         .gt0_refclk_p(gt0_refclk_p),
         .gt0_refclk_n(gt0_refclk_n),
     {% endif %}
-    {% if cnfg.en_net_1 %}
+    {% if v80_gt1 %}
         .gt1_rxp_in(gt1_rxp_in),
         .gt1_rxn_in(gt1_rxn_in),
         .gt1_txp_out(gt1_txp_out),
