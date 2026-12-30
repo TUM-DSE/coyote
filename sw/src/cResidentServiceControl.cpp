@@ -20,7 +20,7 @@
 namespace coyote {
 
 cResidentServiceControl::cResidentServiceControl(uint32_t device) {
-    const std::string dev_name = cDeviceNamespace().reconfigurationPath(device);
+    const std::string dev_name = cDeviceNamespace(device).reconfigurationPath(device);
     reconfig_dev_fd = open(dev_name.c_str(), O_RDWR | O_SYNC);
     if (reconfig_dev_fd == -1) {
         throw std::system_error(

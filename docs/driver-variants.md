@@ -28,10 +28,16 @@ The driver exports no kernel symbols; ordinary ELF globals are not exports.
 Ioctl numbers, payload layouts and mmap offsets are unchanged. **Paths are not
 unchanged for explicit variants:** applications and deployment tools must select
 the matching prefix or full device path. Do not create conflicting legacy
-aliases for both families. The Coyote host library defaults to legacy paths.
-Set `COYOTE_DEVICE_PREFIX=coyote_versal_fpga` (or
-`coyote_ultrascale_plus_fpga`) before creating cThread, cRcnfg or
-cResidentServiceControl objects. Empty values, non-ASCII-alphanumeric/underscore
+aliases for both families. Without `COYOTE_DEVICE_PREFIX`, the host library
+selects the namespace per device when a cThread, cRcnfg or
+cResidentServiceControl object is created: it uses the one of `coyote_fpga`,
+`coyote_versal_fpga` and `coyote_ultrascale_plus_fpga` whose reconfiguration
+node `/dev/<prefix>_<device>_reconfig` exists (every driver creates it for each
+board it serves). If none exists, or more than one does (a legacy and an
+isolated driver each serve a board with this index), construction fails with
+a message naming the candidates; it never guesses. To choose explicitly, set
+`COYOTE_DEVICE_PREFIX=coyote_versal_fpga` (or `coyote_ultrascale_plus_fpga`,
+`coyote_fpga`) before creating those objects. Empty values, non-ASCII-alphanumeric/underscore
 characters and prefixes longer than 64 characters are rejected, never silently
 replaced by legacy paths. The prefix names the basename, not `/dev/`.
 
@@ -70,6 +76,7 @@ No forced unload, reset, hot-unplug or recovery guarantee is implied.
 With the consuming flake's Nix development environment:
 
 ```
+nix build .#checks.x86_64-linux.device-namespace   # or, in a dev shell:
 python3 tests/device_namespace_test.py
 EXPECTED_KERNEL=<kernel-release> python3 tests/driver_variant_test.py <four-module-output-directories>
 ```
@@ -78,16 +85,19 @@ Supply both families in legacy and isolated form; each directory contains its
 packaged `.ko`. The module test needs Python 3 and binutils
 (`readelf`, `nm`). The userspace test needs Python 3 and a C++17 compiler with
 address/undefined sanitizers and pthread support. It runs the real three API
-constructors with mocked device open and Boost named mutex operations; no board
+constructors with mocked device open/existence and Boost named mutex operations; no board
 or installed Boost library is needed. These are namespace checks, not kernel
 lifetime, DMA, hardware, or real inter-process locking qualification.
 
 ## Configuration boundaries
 
-Configure the prefix consistently for every process using the same endpoint.
+Configure the prefix consistently for every process using the same endpoint
+(an unset prefix selects the same namespace in every process while the same
+driver is loaded).
 Custom prefixes are accepted for deployment-managed device naming, but aliases
 must not give the same endpoint multiple IPC identities. Missing explicit device
 nodes fail at open; the host library never falls back to legacy devices.
+Detection only looks at device nodes; custom prefixes must be set explicitly.
 Reconfiguration locks remain shared across all boards within one prefix,
 matching the legacy module-wide lock scope. Explicit named mutexes persist and
 must not be manually removed while clients exist. Like the existing Boost
