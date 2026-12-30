@@ -31,6 +31,7 @@
           apu-direct-control = check "/tests/apu_direct_control/check.nix";
           app-pr-ioctl = check "/tests/reconfig_app/check.nix";
           rpu-direct-control = check "/tests/rpu_direct_control/check.nix";
+          device-namespace = check "/tests/device_namespace/check.nix";
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           driver-module = check "/tests/driver/check.nix";
         }

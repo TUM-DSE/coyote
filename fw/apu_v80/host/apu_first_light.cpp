@@ -14,6 +14,7 @@
  */
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <fcntl.h>
 #include <unistd.h>
@@ -30,16 +31,26 @@ static constexpr uint32_t STATUS_MAGIC= 0xA72F1157;
 // Word layout, must match fw/apu_v80/src/first_light.c
 enum { ST_MAGIC = 0, ST_HEARTBEAT = 1, ST_UART0 = 2, ST_UART1 = 3 };
 
+// The first vFPGA node of the isolated Versal driver or of the legacy driver
+// (or of COYOTE_DEVICE_PREFIX when set).
 static std::string find_dev() {
-    glob_t g; std::string r;
-    if (glob("/dev/coyote_fpga_*_v*", 0, nullptr, &g) == 0 && g.gl_pathc) r = g.gl_pathv[0];
-    globfree(&g);
+    const char *prefix = getenv("COYOTE_DEVICE_PREFIX");
+    const std::string patterns[] = {
+        prefix ? std::string("/dev/") + prefix + "_*_v*" : "/dev/coyote_versal_fpga_*_v*",
+        prefix ? std::string() : "/dev/coyote_fpga_*_v*"};
+    std::string r;
+    for (const std::string &pattern : patterns) {
+        if (pattern.empty() || !r.empty()) continue;
+        glob_t g;
+        if (glob(pattern.c_str(), 0, nullptr, &g) == 0 && g.gl_pathc) r = g.gl_pathv[0];
+        globfree(&g);
+    }
     return r;
 }
 
 int main() {
     std::string dev = find_dev();
-    if (dev.empty()) { fprintf(stderr, "no coyote device (/dev/coyote_fpga_*_v*)\n"); return 2; }
+    if (dev.empty()) { fprintf(stderr, "no coyote device (/dev/coyote_versal_fpga_*_v* or /dev/coyote_fpga_*_v*)\n"); return 2; }
 
     int fd = open(dev.c_str(), O_RDWR | O_SYNC);
     if (fd < 0) { perror("open"); return 2; }

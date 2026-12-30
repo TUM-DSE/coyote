@@ -121,6 +121,7 @@ static unsigned seed = std::chrono::system_clock::now().time_since_epoch().count
 
 cThread::cThread(int32_t vfid, pid_t hpid, uint32_t device, std::function<void(int)> uisr):
   hpid(hpid), vfid(vfid),
+  device_namespace(device),
   vlock(boost::interprocess::open_or_create, device_namespace.regionMutex(device, vfid).c_str()),
   additional_state(nullptr) {
 	DBG1("cThread: opening vFPGA " << vfid << ", hpid " << hpid);

@@ -29,7 +29,7 @@
 namespace coyote {
 std::atomic<uint32_t> cRcnfg::crid_gen; 
 
-cRcnfg::cRcnfg(unsigned int device): mlock(boost::interprocess::open_or_create, device_namespace.reconfigurationMutex().c_str()) {
+cRcnfg::cRcnfg(unsigned int device): device_namespace(device), mlock(boost::interprocess::open_or_create, device_namespace.reconfigurationMutex().c_str()) {
 	DBG2("cRcnfg: Constructor called");
 
 	// Issue driver call to obtain the file descriptor for this (physical) FPGA
