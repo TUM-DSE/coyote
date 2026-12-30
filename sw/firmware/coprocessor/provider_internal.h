@@ -7,6 +7,11 @@ struct cyt_provider_transport {
     void *context;
     bool (*read32)(void *context, uint16_t offset, uint32_t *value);
     bool (*write32)(void *context, uint16_t offset, uint32_t value);
+    /* Optional, for the packet mover: the address at which the provider reaches
+     * local memory (0 if it cannot), and a barrier that orders local memory accesses
+     * against provider accesses. */
+    uint32_t (*bus_address)(void *context, const volatile void *local, size_t bytes);
+    void (*memory_barrier)(void *context);
     /* Optional (may be null). After read32 returned false: the bus response of that read,
      * CYT_PROVIDER_SLVERR when the provider failed it closed because its transport epoch
      * stepped between the read's address and data phases (binding change, abort, recovery),
