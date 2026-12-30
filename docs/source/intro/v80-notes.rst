@@ -129,6 +129,9 @@ polynomial ``0x04c11db7``, an all-ones packet seed, MSB-first processing of each
 full beat, zeroed unused high bytes on the final beat, and no final XOR, matching
 the AMD QDMA 5.1 ``axi_st_module.sv`` example's ``crc32_gen`` convention.
 CRC state advances only on accepted output beats and resets at packet boundaries.
+The final beat's MTY, and with it the CRC padding, follows the DMA length rather
+than the user's TKEEP, so a short final beat written into a larger posted buffer
+still presents a length-consistent packet to the QDMA.
 A one-beat elastic stage holds payload and sidebands together under backpressure.
 Gen 4 retains disabled CRC generation; direct wrapper users also default to disabled.
 

@@ -95,7 +95,6 @@ logic [15:0] stage_len_C;
 logic [11:0] stage_qid_C;
 logic stage_ready, stage_input_fire, stage_output_fire;
 logic selected_tvalid;
-logic [TKEEP_WIDTH-1:0] selected_tkeep;
 logic [AXI_DATA_BITS-1:0] selected_tdata;
 
 // The length of the DMA request; for some reason, the len is not part of the command stream, but the data stream in QDMA C2H
@@ -106,6 +105,13 @@ logic [15:0] curr_dma_wr_len_C, curr_dma_wr_len_N;
 // So that, tlast can be correctly asserted and in_flight_cmd can be de-asserted
 logic [10:0] curr_dma_wr_beats_req_C, curr_dma_wr_beats_req_N;
 logic [10:0] curr_dma_last_beat_C, curr_dma_last_beat_N;
+
+// Empty bytes of the final beat, derived from the DMA length. The QDMA writes
+// len bytes, so MTY and the CRC padding must follow len, not the user's TKEEP:
+// a final beat whose TKEEP disagrees with len (e.g. a short record written
+// into a larger posted host buffer) would otherwise carry an MTY that
+// contradicts len and a CRC over fewer bytes than the QDMA checks.
+logic [5:0] curr_dma_last_mty_C, curr_dma_last_mty_N;
 
 // The number of data beats sent to the QDMA
 logic [10:0] curr_dma_beat_cnt;
@@ -156,7 +162,7 @@ always_ff @(posedge aclk) begin
             stage_valid_C <= stage_input_fire;
             if (stage_input_fire) begin
                 stage_data_C <= selected_tdata;
-                stage_mty_C <= data_beat_last ? data_mty : 0;
+                stage_mty_C <= data_beat_last ? curr_dma_last_mty_C : 0;
                 stage_len_C <= curr_dma_wr_len_C;
                 stage_qid_C <= QDMA_WR_QUEUE_START_IDX +
                                curr_ch_idx_C * N_QUEUES_PER_CHAN +
@@ -185,16 +191,13 @@ assign stage_input_fire = aresetn && (state_C == ST_WRITING) && !stage_last_pend
 always_comb begin
     selected_tvalid = 1'b0;
     selected_tdata = '0;
-    selected_tkeep = '0;
     for (int i = 0; i < N_CHAN; i++) begin
         selected_tvalid |= curr_ch_sel_C[i] && dyn_in_tvalids[i];
         selected_tdata |= dyn_in_tdatas[i] & {AXI_DATA_BITS{curr_ch_sel_C[i]}};
-        selected_tkeep |= dyn_in_tkeeps[i] & {TKEEP_WIDTH{curr_ch_sel_C[i]}};
     end
 end
 
 // The QDMA doesn't use the standard TKEEP signal; intead it uses mty (empty) for the number of empty bytes
-logic [5:0] data_mty;
 logic data_beat_last;
 
 // Each C2H queue needs a prefetch tag, which is obtained from the driver by writting to a QDMA memory mapped register (0x140)
@@ -241,6 +244,7 @@ always_ff @(posedge aclk) begin
         curr_dma_wr_len_C <= 'X;
         curr_dma_wr_beats_req_C <= 'X;
         curr_dma_last_beat_C <= 'X;
+        curr_dma_last_mty_C <= 'X;
 
         // Data beat counter
         curr_dma_beat_cnt <= 0;
@@ -256,6 +260,7 @@ always_ff @(posedge aclk) begin
         curr_dma_wr_len_C <= curr_dma_wr_len_N;
         curr_dma_wr_beats_req_C <= curr_dma_wr_beats_req_N;
         curr_dma_last_beat_C <= curr_dma_last_beat_N;
+        curr_dma_last_mty_C <= curr_dma_last_mty_N;
 
         // Data beat counter
         if (stage_input_fire) begin
@@ -283,6 +288,7 @@ always_comb begin
     curr_dma_wr_len_N = curr_dma_wr_len_C;
     curr_dma_wr_beats_req_N = curr_dma_wr_beats_req_C;
     curr_dma_last_beat_N = curr_dma_last_beat_C;
+    curr_dma_last_mty_N = curr_dma_last_mty_C;
 
     // Always constant
     m_qdma_c2h_cmd.req.func      = 0;    // Coyote only supports one PF (for now...)
@@ -293,7 +299,6 @@ always_comb begin
     qdma_in.payload.marker       = 0;    // Used for flushing the queues, not needed here
     qdma_in.payload.port_id      = 0;    // port_id offers even finer granularity than qid --- UNUSED
     data_beat_last               = (curr_dma_beat_cnt == curr_dma_last_beat_C);
-    data_mty                      = 0;
     
     unique case (state_C)
         // If there is no outstanding data, assign next DMA command to the QDMA interface
@@ -325,6 +330,7 @@ always_comb begin
             // register-to-compare boundary. Recomputing beats_req - 1 in the
             // streaming cycle puts a subtractor on every C2H payload register.
             curr_dma_last_beat_N            = curr_dma_wr_beats_req_N - 1'b1;
+            curr_dma_last_mty_N             = 6'(TKEEP_WIDTH - s_dma_wr_reqs[curr_ch_idx_N].len[5:0]);
 
             // Queue, prefetch tag
             m_qdma_c2h_cmd.req.qid          = QDMA_WR_QUEUE_START_IDX + curr_ch_idx_N * N_QUEUES_PER_CHAN + chan_qid_C[curr_ch_idx_N];
@@ -339,8 +345,6 @@ always_comb begin
             // Data will always be sent at least one clock cycle after the command
             dyn_in_treadys                  = 0;
     
-            // Set the payload to 0, to avoid Vivado inferring a latch in hardware
-            data_mty                        = 0;
             // If valid, set in_flight_cmd and update queue ID for this channel; otherwise, leave old value 
             if (m_qdma_c2h_cmd.valid && m_qdma_c2h_cmd.ready) begin
                 state_N = ST_WRITING;
@@ -372,9 +376,6 @@ always_comb begin
             * Additionally, the tlast signal must be set before the tvalid signal; if not, every now and then,
             * the QDMA will drop the packet (length mismatch error), likely indicating some race condition
             */
-            // Count valid bytes before the CRC stage. The elastic register below
-            // holds this sideband with the selected payload during downstream stalls.
-            data_mty = TKEEP_WIDTH - $countones(selected_tkeep);
             dyn_in_treadys = '0;
             for (int i = 0; i < N_CHAN; i++)
                 dyn_in_treadys[i] = aresetn && curr_ch_sel_C[i] && stage_ready && !stage_last_pending_C;
