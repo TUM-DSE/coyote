@@ -220,7 +220,8 @@ module static_top (
     qdma_wr_wrapper #(
         .N_CHAN(N_HCHAN),
         .N_QUEUES_PER_CHAN(N_OUTSTANDING),
-{% if cnfg.pcie_gen == 5 %}
+{% if cnfg.fdev == 'v80' %}
+        // The V80's CPM5 QDMA checks the C2H stream CRC in Gen4x16 and Gen5x8.
         .GENERATE_CRC(1'b1)
 {% else %}
         .GENERATE_CRC(1'b0)

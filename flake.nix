@@ -24,6 +24,7 @@
           write-credits = check "/tests/write_credits/check.nix";
           user-host-forward = check "/tests/user_host_forward/check.nix";
           debug-reset = check "/tests/debug_reset_copies/check.nix";
+          v80-c2h-crc = check "/tests/v80_c2h_crc/check.nix";
           control-fanout = check "/tests/control_fanout/check.nix";
           axis-decoupler = check "/tests/axis_decoupler/check.nix";
           local-copies = check "/tests/local_copies/check.nix";

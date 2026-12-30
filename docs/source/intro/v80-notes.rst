@@ -124,7 +124,8 @@ The configuration can be changed by setting the `PCIE_GEN` variable in CMake for
     set(PCIE_GEN 5) # for PCIe Gen 5x8
 
 
-For Gen 5, the static C2H wrapper generates the streaming payload CRC. It uses
+For both Gen 4x16 and Gen 5x8, the static C2H wrapper generates the streaming
+payload CRC that the CPM5 QDMA checks. It uses
 polynomial ``0x04c11db7``, an all-ones packet seed, MSB-first processing of each
 full beat, zeroed unused high bytes on the final beat, and no final XOR, matching
 the AMD QDMA 5.1 ``axi_st_module.sv`` example's ``crc32_gen`` convention.
@@ -133,7 +134,9 @@ The final beat's MTY, and with it the CRC padding, follows the DMA length rather
 than the user's TKEEP, so a short final beat written into a larger posted buffer
 still presents a length-consistent packet to the QDMA.
 A one-beat elastic stage holds payload and sidebands together under backpressure.
-Gen 4 retains disabled CRC generation; direct wrapper users also default to disabled.
+A static without the generator sends a zero CRC, and the CPM5 then flags C2H writes
+(``C2H_ERR_STAT`` 0x40, ``C2H_FATAL_ERR_STAT`` 0x40000) while the data stays correct.
+Direct wrapper users default to disabled.
 
 Gen 5 also qualifies ``dma1_intrfc_resetn`` with the interface clock's lock
 signal and the platform reset. The reset controller's external and auxiliary
@@ -146,6 +149,7 @@ check when that optional platform is built.
 .. important:: CRC generation is in the static region. Updating source or rebuilding
    only a dynamic shell/application against an old static checkpoint does not update
    it. Regenerate the matching static checkpoint and full image to deploy this logic.
+   The prebuilt V80 checkpoints in ``hw/checkpoints`` predate the generator.
    CRC correctness does not establish clean QDMA health, timing closure, or hardware
    qualification of an image; check those independently.
 
