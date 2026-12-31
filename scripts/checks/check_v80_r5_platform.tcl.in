@@ -57,10 +57,11 @@ if {[catch {
     if {[llength [get_bd_intf_nets -quiet -of_objects [get_bd_intf_pins versal_cips_0/M_AXI_LPD]]] ne 1} {
         error "M_AXI_LPD is not connected"
     }
+    # The R5 LPD path runs on the 250 MHz pl2_ref_clk (cr_pci.tcl, r5_lpd_clk).
     require_equal \
         "M_AXI_LPD clock" \
         [get_bd_nets -of_objects [get_bd_pins versal_cips_0/m_axi_lpd_aclk]] \
-        [get_bd_nets -of_objects [get_bd_pins versal_cips_0/pl0_ref_clk]]
+        [get_bd_nets -of_objects [get_bd_pins versal_cips_0/pl2_ref_clk]]
     if {[llength [get_bd_nets -quiet -of_objects [get_bd_pins versal_cips_0/pl0_resetn]]] ne 1} {
         error "pl0_resetn is not connected"
     }
@@ -116,7 +117,8 @@ if {[catch {
             error "missing exported R5 provider AXI-Lite interface"
         }
         require_equal "R5 interconnect outputs" \
-            [get_property CONFIG.NUM_MI [get_bd_cells r5_scratch_interconnect]] 2
+            [get_property CONFIG.NUM_MI [get_bd_cells r5_scratch_interconnect]] \
+            [expr {2 + ($cfg(en_rpu_direct_ctrl) eq 1 ? 1 : 0)}]
         require_equal "provider CDC clock count" \
             [get_property CONFIG.NUM_CLKS [get_bd_cells r5_provider_clock_converter]] 2
         set xclk_busifs [split [get_property CONFIG.ASSOCIATED_BUSIF [get_bd_ports xclk]] {:}]
@@ -125,7 +127,7 @@ if {[catch {
         }
         require_equal "provider source clock" \
             [get_bd_nets -of_objects [get_bd_pins r5_provider_clock_converter/aclk]] \
-            [get_bd_nets -of_objects [get_bd_pins versal_cips_0/pl0_ref_clk]]
+            [get_bd_nets -of_objects [get_bd_pins versal_cips_0/pl2_ref_clk]]
         require_equal "provider destination clock" \
             [get_bd_nets -of_objects [get_bd_pins r5_provider_clock_converter/aclk1]] \
             [get_bd_nets -of_objects [get_bd_pins clk_wiz_0/clk_out1]]
@@ -141,6 +143,25 @@ if {[catch {
         }
         require_equal "provider offset" [get_property OFFSET $provider_segments] 0x80010000
         require_equal "provider range" [get_property RANGE $provider_segments] 0x00010000
+    }
+
+    if {[info exists cfg(en_v80_r5_provider_mover)] && $cfg(en_v80_r5_provider_mover) eq 1} {
+        require_equal "PS_USE_S_AXI_LPD" [dict get $ps_pmc_config PS_USE_S_AXI_LPD] 1
+        require_equal "PS_S_AXI_LPD_DATA_WIDTH" [dict get $ps_pmc_config PS_S_AXI_LPD_DATA_WIDTH] 128
+        require_same_net "S_AXI_LPD clock" \
+            [get_bd_pins versal_cips_0/s_axi_lpd_aclk] [get_bd_pins versal_cips_0/pl2_ref_clk]
+        if {[lsearch -exact [split [get_property CONFIG.ASSOCIATED_BUSIF [get_bd_ports xclk]] {:}] r5_mover] < 0} {
+            error "R5 mover interface is not associated with xclk"
+        }
+        set mover_segments {}
+        foreach segment [get_bd_addr_segs] {
+            if {[string match "*r5_mover/SEG_*" $segment]} {
+                lappend mover_segments [format "%x+%x" \
+                    [get_property OFFSET $segment] [get_property RANGE $segment]]
+            }
+        }
+        set mover_segments [lsort $mover_segments]
+        require_equal "R5 mover address map" $mover_segments {ffe00000+40000 fffc0000+40000}
     }
 
     puts "V80_R5_PLATFORM_DESIGN_PASS"
