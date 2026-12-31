@@ -10,11 +10,14 @@ import coyote_peer_pkg::*;
 //   host stream (region 0) -> peer link : every host packet is one frame
 //   peer link -> host stream (region 0) : every frame is one host packet
 //
-// The frames are not modified. A free-running aclk cycle counter timestamps
-// the first beat of every transmitted frame and the first and last beat of
-// every received frame into two logs, so the host can measure the peer's
-// round trip on one clock without per-frame PCIe traffic on the measured
-// path. The application regions receive nothing.
+// The frames are not modified. A host packet is held on the FPGA until its
+// last beat has arrived and only then sent, one beat per cycle, so the host's
+// DMA rate does not pace the frame on the link. A free-running aclk cycle
+// counter timestamps the first beat of every transmitted frame (the start of
+// the send) and the first and last beat of every received frame into two
+// logs, so the host can measure the peer's round trip on one clock without
+// PCIe on the measured path. A host packet longer than TX_MAX_FRAME_BEATS is
+// not sent and is counted. The application regions receive nothing.
 //
 // Control registers (64-bit, service window offsets):
 //   0x000  identity: [63:32] "PBRG", [31:16] layout version, [15:0] log depth
@@ -39,13 +42,19 @@ import coyote_peer_pkg::*;
 //   0x098  receive log entry at the read index: last-beat cycle
 //   0x0a0  control reads received (AXI4-Lite read transactions)
 //   0x0a8  control writes received (AXI4-Lite write transactions)
+//   0x0b0  transmit hold: [31:0] host packets dropped as too long,
+//          [47:32] longest frame in beats, [63:48] beats held now
 //
 // Unused offsets read as zero and ignore writes, and every write applies only
 // its strobed bytes. The host may reach the window through a wider bus that
 // accesses the neighbouring words of a register as well; a decode error on a
 // neighbour would then fail the host's access to the register itself.
 module peer_host_bridge #(
-    parameter int LOG_DEPTH = 4096
+    parameter int LOG_DEPTH = 4096,
+    // Transmit hold buffer (beats) and the longest frame it holds; the far
+    // end's receive commit buffer limits a frame to 128 beats.
+    parameter int TX_HOLD_DEPTH = 256,
+    parameter int TX_MAX_FRAME_BEATS = 128
 ) (
     AXI4L.s     s_axi_ctrl,
     AXI4S.s     s_axis_host_in  [N_REGIONS],
@@ -61,15 +70,26 @@ module peer_host_bridge #(
 );
     localparam int LOG_W = $clog2(LOG_DEPTH);
 
-    // Host -> peer and peer -> host, each through a registered queue.
-    peer_axis_skid_buffer inst_to_peer (
-        .aclk(aclk), .aresetn(aresetn),
+    // Host -> peer: store and forward. A frame becomes visible to the link
+    // only after its last beat was written, then streams one beat per cycle.
+    logic tx_hold_oversize;
+    logic [$clog2(TX_HOLD_DEPTH+1)-1:0] tx_hold_occupancy;
+    peer_frame_commit_buffer #(
+        .DATA_W(AXI_DATA_BITS),
+        .DEPTH(TX_HOLD_DEPTH),
+        .MAX_FRAME_BEATS(TX_MAX_FRAME_BEATS)
+    ) inst_to_peer (
+        .aclk(aclk), .aresetn(aresetn), .flush(1'b0),
         .s_tdata(s_axis_host_in[0].tdata), .s_tkeep(s_axis_host_in[0].tkeep),
-        .s_tlast(s_axis_host_in[0].tlast), .s_tvalid(s_axis_host_in[0].tvalid),
+        .s_tlast(s_axis_host_in[0].tlast), .s_tbad(1'b0), .s_tvalid(s_axis_host_in[0].tvalid),
         .s_tready(s_axis_host_in[0].tready),
         .m_tdata(m_axis_peer_send[0].tdata), .m_tkeep(m_axis_peer_send[0].tkeep),
         .m_tlast(m_axis_peer_send[0].tlast), .m_tvalid(m_axis_peer_send[0].tvalid),
-        .m_tready(m_axis_peer_send[0].tready));
+        .m_tready(m_axis_peer_send[0].tready),
+        .frame_committed(), .frame_dropped(), .frame_oversize(tx_hold_oversize),
+        .flushed_frames(), .flush_done(), .occupancy(tx_hold_occupancy));
+
+    // Peer -> host through a registered queue.
 
     peer_axis_skid_buffer inst_to_host (
         .aclk(aclk), .aresetn(aresetn),
@@ -164,10 +184,15 @@ module peer_host_bridge #(
     logic [11:0] read_address;
     logic [63:0] read_data;
     logic [63:0] control_reads, control_writes;
+    logic [31:0] tx_hold_dropped;
+    always_ff @(posedge aclk) begin
+        if (!aresetn) tx_hold_dropped <= '0;
+        else if (tx_hold_oversize) tx_hold_dropped <= tx_hold_dropped + 1'b1;
+    end
     always_comb begin
         read_data = '0;
         case ({read_address[11:3], 3'b000})
-            12'h000: read_data = {32'h50425247, 16'd1, 16'(LOG_DEPTH)};
+            12'h000: read_data = {32'h50425247, 16'd2, 16'(LOG_DEPTH)};
             12'h008: read_data = {16'd0, st.last_fault, st.fault, 10'd0, st.channel_up, st.lane_up, st.link_up};
             12'h010: read_data = {st.epochs_ended, st.epoch};
             12'h018: read_data = st.rx_frames;
@@ -189,6 +214,7 @@ module peer_host_bridge #(
             12'h098: read_data = rx_entry[127:64];
             12'h0a0: read_data = control_reads;
             12'h0a8: read_data = control_writes;
+            12'h0b0: read_data = {16'(tx_hold_occupancy), 16'(TX_MAX_FRAME_BEATS), tx_hold_dropped};
             default: read_data = '0;
         endcase
     end
@@ -277,5 +303,7 @@ module peer_host_bridge #(
             $fatal(1, "peer_host_bridge LOG_DEPTH must be a power of two");
         if (LOG_DEPTH > 65536)
             $fatal(1, "peer_host_bridge LOG_DEPTH must fit the 16-bit log index");
+        if ((TX_HOLD_DEPTH & (TX_HOLD_DEPTH - 1)) != 0 || TX_HOLD_DEPTH > 32768)
+            $fatal(1, "peer_host_bridge TX_HOLD_DEPTH must be a power of two up to 32768");
     end
 endmodule
