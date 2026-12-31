@@ -5,7 +5,9 @@ import coyote_peer_pkg::*;
 
 // Host bridge against a far end that echoes every frame: host packets must
 // come back unchanged, and the transmit/receive logs must hold one ordered
-// timestamp per frame, readable through the control registers.
+// timestamp per frame, readable through the control registers. The host feeds
+// its packets with gaps; the bridge must hold each one until its last beat,
+// then send it without gaps, and drop (and count) a packet that is too long.
 module tb;
     logic aclk = 1'b0, init_clk = 1'b0, uclk_a = 1'b0, uclk_b = 1'b0;
     always #2.0 aclk = !aclk;
@@ -70,7 +72,8 @@ module tb;
     AXI4S peer_recv[1](aclk, aresetn);
     AXI4S peer_send[1](aclk, aresetn);
 
-    peer_host_bridge #(.LOG_DEPTH(64)) dut (
+    localparam int TX_MAX = 24;
+    peer_host_bridge #(.LOG_DEPTH(64), .TX_HOLD_DEPTH(32), .TX_MAX_FRAME_BEATS(TX_MAX)) dut (
         .s_axi_ctrl(control), .s_axis_host_in(host_in), .m_axis_host_in(app_in),
         .s_axis_host_out(app_out), .m_axis_host_out(host_out),
         .s_axis_peer_recv(peer_recv), .m_axis_peer_send(peer_send),
@@ -125,44 +128,77 @@ module tb;
         control.bready = 1'b0;
     endtask
 
+    // Frames 0..FRAMES-1 and FRAMES+1 have k+1 beats; frame FRAMES is one
+    // beat longer than the bridge holds and must not reach the link.
     localparam int FRAMES = 20;
+    localparam int OVERSIZE = FRAMES;
+    localparam int TOTAL = FRAMES + 2;
+    localparam int SENT = TOTAL - 1;
+    function automatic int beats_of(input int k);
+        return k == OVERSIZE ? TX_MAX + 1 : k + 1;
+    endfunction
     int received = 0;
-    // Frame k: k+1 beats, the final one with k+1 bytes; byte i of beat j = k*16+j+i.
+    // Byte i of beat j of frame k; the final beat carries (k % 64) + 1 bytes.
     function automatic logic [7:0] pattern(input int k, input int j, input int i);
         return 8'(k * 16 + j * 3 + i);
     endfunction
+    function automatic logic keep_of(input int k, input int j, input int i);
+        return j != beats_of(k) - 1 || i <= k % 64;
+    endfunction
     int send_frame = 0, send_beat = 0;
+    // The host offers a beat on about two cycles of three, and keeps an
+    // offered beat until it is taken.
+    logic host_offer = 1'b0;
+    int unsigned pace = 32'h1234_5678;
+    always @(posedge aclk) begin
+        pace <= pace * 1103515245 + 12345;
+        if (!host_offer || host_in[0].tready) host_offer <= pace[17:16] != 2'd0;
+    end
     always_comb begin
-        host_in[0].tvalid = send_frame < FRAMES && aresetn && st_a[0].link_up;
-        host_in[0].tlast = send_beat == send_frame;
+        host_in[0].tvalid = host_offer && send_frame < TOTAL && aresetn && st_a[0].link_up;
+        host_in[0].tlast = send_beat == beats_of(send_frame) - 1;
         for (int i = 0; i < 64; i++) begin
             host_in[0].tdata[8*i +: 8] = pattern(send_frame, send_beat, i);
-            host_in[0].tkeep[i] = !host_in[0].tlast || i <= send_frame;
+            host_in[0].tkeep[i] = keep_of(send_frame, send_beat, i);
         end
     end
+    logic [63:0] host_last [TOTAL];
     always @(posedge aclk) begin
         if (host_in[0].tvalid && host_in[0].tready) begin
-            if (host_in[0].tlast) begin send_frame <= send_frame + 1; send_beat <= 0; end
+            if (host_in[0].tlast) begin
+                host_last[send_frame] <= dut.now;
+                send_frame <= send_frame + 1; send_beat <= 0;
+            end
             else send_beat <= send_beat + 1;
         end
     end
-    int recv_beat = 0;
+    // Once a frame has started on the link, it has a beat on every cycle.
+    logic send_open = 1'b0;
+    int send_gaps = 0;
+    always @(posedge aclk) begin
+        if (send_open && !peer_send[0].tvalid) send_gaps++;
+        if (peer_send[0].tvalid && peer_send[0].tready) send_open <= !peer_send[0].tlast;
+    end
+    int recv_frame = 0, recv_beat = 0;
     always @(posedge aclk) begin
         if (host_out[0].tvalid && host_out[0].tready) begin
             for (int i = 0; i < 64; i++) begin
                 logic want_keep;
-                want_keep = recv_beat != received || i <= received;
+                want_keep = keep_of(recv_frame, recv_beat, i);
                 if (host_out[0].tkeep[i] != want_keep ||
-                    (want_keep && host_out[0].tdata[8*i +: 8] != pattern(received, recv_beat, i))) begin
-                    $display("ERROR frame %0d beat %0d byte %0d", received, recv_beat, i);
+                    (want_keep && host_out[0].tdata[8*i +: 8] != pattern(recv_frame, recv_beat, i))) begin
+                    $display("ERROR frame %0d beat %0d byte %0d", recv_frame, recv_beat, i);
                     errors++;
                     break;
                 end
             end
-            if (host_out[0].tlast != (recv_beat == received)) begin
-                $display("ERROR frame %0d ends at beat %0d", received, recv_beat); errors++;
+            if (host_out[0].tlast != (recv_beat == beats_of(recv_frame) - 1)) begin
+                $display("ERROR frame %0d ends at beat %0d", recv_frame, recv_beat); errors++;
             end
-            if (host_out[0].tlast) begin received++; recv_beat = 0; end
+            if (host_out[0].tlast) begin
+                received++; recv_beat = 0;
+                recv_frame = recv_frame + 1 == OVERSIZE ? OVERSIZE + 1 : recv_frame + 1;
+            end
             else recv_beat++;
         end
     end
@@ -177,14 +213,23 @@ module tb;
         sys_reset = 1'b0;
         aresetn = 1'b1;
         read64(12'h000, value);
-        if (value[63:32] != 32'h50425247 || value[15:0] != 64) begin $display("ERROR identity %h", value); errors++; end
-        wait (received == FRAMES);
+        if (value[63:32] != 32'h50425247 || value[31:16] != 2 || value[15:0] != 64) begin
+            $display("ERROR identity %h", value); errors++;
+        end
+        wait (received == SENT);
         repeat (100) @(posedge aclk);
-        read64(12'h068, value); if (value != FRAMES) begin $display("ERROR tx log count %0d", value); errors++; end
-        read64(12'h070, value); if (value != FRAMES) begin $display("ERROR rx log count %0d", value); errors++; end
+        read64(12'h068, value); if (value != SENT) begin $display("ERROR tx log count %0d", value); errors++; end
+        read64(12'h070, value); if (value != SENT) begin $display("ERROR rx log count %0d", value); errors++; end
         read64(12'h008, value); if (!value[0]) begin $display("ERROR link not up"); errors++; end
+        read64(12'h0b0, value);
+        if (value[31:0] != 1 || value[47:32] != TX_MAX || value[63:48] != 0) begin
+            $display("ERROR transmit hold %h", value); errors++;
+        end
+        if (send_gaps != 0) begin $display("ERROR %0d gaps inside sent frames", send_gaps); errors++; end
         prev_tx = 0;
-        for (int k = 0; k < FRAMES; k++) begin
+        for (int k = 0; k < SENT; k++) begin
+            int frame;
+            frame = k < OVERSIZE ? k : k + 1;
             write64(12'h078, k);
             read64(12'h088, tx_cycle);
             read64(12'h090, rx_first);
@@ -192,11 +237,18 @@ module tb;
             if (!(rx_first > tx_cycle && rx_last >= rx_first && tx_cycle >= prev_tx)) begin
                 $display("ERROR log %0d: tx %0d rx %0d..%0d", k, tx_cycle, rx_first, rx_last); errors++;
             end
-            if (rx_last - rx_first != k) begin
-                $display("ERROR log %0d: receive spans %0d cycles for %0d+1 beats", k, rx_last - rx_first, k); errors++;
+            // The send starts only after the host's last beat was taken.
+            if (tx_cycle <= host_last[frame]) begin
+                $display("ERROR frame %0d sent at %0d before its last host beat at %0d",
+                         frame, tx_cycle, host_last[frame]); errors++;
+            end
+            if (rx_last - rx_first != 64'(beats_of(frame) - 1)) begin
+                $display("ERROR log %0d: receive spans %0d cycles for %0d beats", k, rx_last - rx_first, beats_of(frame)); errors++;
             end
             prev_tx = tx_cycle;
-            if (k == 0) $display("ROUND_TRIP frame 0: %0d cycles first beat", rx_first - tx_cycle);
+            if (k == 0 || k == SENT - 1)
+                $display("ROUND_TRIP frame %0d (%0d beats): %0d cycles first beat, %0d last beat",
+                         frame, beats_of(frame), rx_first - tx_cycle, rx_last - tx_cycle);
         end
         write64(12'h080, 64'h100);
         read64(12'h068, value); if (value != 0) begin $display("ERROR log clear"); errors++; end
@@ -209,6 +261,7 @@ module tb;
         if (value != prev_tx + 3) begin $display("ERROR control reads %0d after %0d", value, prev_tx); errors++; end
         read64(12'h0a8, prev_tx);
         write64(12'h0b0, 64'h1f);
+        read64(12'h0b0, value); if (value[31:0] != 1) begin $display("ERROR 0x0b0 is writable %h", value); errors++; end
         write64(12'h080, 64'h1c, 8'h00);
         read64(12'h080, value); if (value != 0) begin $display("ERROR unstrobed write changed control %h", value); errors++; end
         write64(12'h080, 64'h1c, 8'h01);
