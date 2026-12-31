@@ -23,6 +23,9 @@ struct cyt_provider {
     bool mover_tx_outstanding;
 };
 
+/* Four beat identities at a time; beat_id follows a size_t, so it is word aligned. */
+typedef uint32_t __attribute__((may_alias)) beat_id_word;
+
 static struct cyt_provider singleton;
 static volatile uint32_t mover_descriptor[CYT_MOVER_DESCRIPTOR_BYTES / 4u]
     __attribute__((aligned(64)));
@@ -366,12 +369,13 @@ static enum cyt_provider_result mover_receive(
     size_t *length,
     struct cyt_provider_packet_metadata *metadata,
     struct cyt_provider_wait *wait) {
-    const volatile uint8_t *attributes = (const volatile uint8_t *)&mover_descriptor[4];
+    beat_id_word *ids = (beat_id_word *)metadata->beat_id;
     enum cyt_provider_result result;
     uint32_t info;
     uint32_t beats;
     uint32_t bytes;
-    size_t beat;
+    uint32_t word;
+    uint32_t final;
 
     if (!provider->mover_rx_armed) {
         const bool configure = address != provider->mover_rx_address ||
@@ -421,12 +425,23 @@ static enum cyt_provider_result mover_receive(
     if ((info & CYT_MOVER_RX_TOO_LARGE) != 0u) {
         return CYT_PROVIDER_BUFFER_TOO_SMALL;
     }
-    for (beat = 0u; beat < beats; ++beat) {
-        const uint8_t attribute = attributes[beat];
-        metadata->beat_id[beat] = (uint8_t)(attribute & 0x3fu);
-        if (((attribute >> 6u) & 1u) != (beat + 1u == beats)) {
+    /* Attribute bytes are ID | last << 6, four per word; only the final beat has last. */
+    final = (beats - 1u) / 4u;
+    for (word = 0u; word < final; ++word) {
+        const uint32_t attributes = mover_descriptor[4u + word];
+        if ((attributes & UINT32_C(0x40404040)) != 0u) {
             return CYT_PROVIDER_PROTOCOL_ERROR;
         }
+        ids[word] = attributes & UINT32_C(0x3f3f3f3f);
+    }
+    {
+        const uint32_t tail = beats - final * 4u;
+        const uint32_t valid = tail == 4u ? UINT32_C(0xffffffff) : (UINT32_C(1) << (tail * 8u)) - 1u;
+        const uint32_t attributes = mover_descriptor[4u + final] & valid;
+        if ((attributes & UINT32_C(0x40404040)) != UINT32_C(0x40) << ((tail - 1u) * 8u)) {
+            return CYT_PROVIDER_PROTOCOL_ERROR;
+        }
+        ids[final] = attributes & UINT32_C(0x3f3f3f3f);
     }
     return CYT_PROVIDER_OK;
 }
@@ -564,8 +579,9 @@ static enum cyt_provider_result mover_complete(cyt_provider *provider,
 }
 
 /* Send through the mover: the pull reads the buffer after the doorbell. The send
- * returns once the doorbell is posted, so the buffer must not change until the next
- * send or receive returns; the result of the pull is returned by the next send. */
+ * returns once the doorbell is posted, so the buffer must not change until
+ * cyt_provider_send_complete or the next send or receive returns; the result of the
+ * pull is returned by the first of them. */
 static enum cyt_provider_result mover_send(cyt_provider *provider, uint32_t address,
                                            size_t length, uint8_t id,
                                            struct cyt_provider_wait *wait) {
@@ -591,18 +607,31 @@ static enum cyt_provider_result mover_send(cyt_provider *provider, uint32_t addr
     return CYT_PROVIDER_OK;
 }
 
+enum cyt_provider_result cyt_provider_send_complete(
+    cyt_provider *provider,
+    struct cyt_provider_wait *wait) {
+    if (provider == (void *)0 || !provider->mover_tx_outstanding) {
+        return CYT_PROVIDER_OK;
+    }
+    return mover_complete(provider, wait);
+}
+
 static bool uniform_beat_ids(const struct cyt_provider_packet_metadata *metadata,
                              size_t beats) {
-    size_t beat;
+    const beat_id_word *ids = (const beat_id_word *)metadata->beat_id;
+    const uint32_t pattern = metadata->beat_id[0] * UINT32_C(0x01010101);
+    const size_t full = beats / 4u;
+    size_t word;
     if (metadata->beat_id[0] >= 64u) {
         return false;
     }
-    for (beat = 1u; beat < beats; ++beat) {
-        if (metadata->beat_id[beat] != metadata->beat_id[0]) {
+    for (word = 0u; word < full; ++word) {
+        if (ids[word] != pattern) {
             return false;
         }
     }
-    return true;
+    return beats % 4u == 0u ||
+           ((ids[full] ^ pattern) & ((UINT32_C(1) << ((beats % 4u) * 8u)) - 1u)) == 0u;
 }
 
 enum cyt_provider_result cyt_provider_send(

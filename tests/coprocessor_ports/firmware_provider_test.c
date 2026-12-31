@@ -962,6 +962,48 @@ static void test_mover_send_completion(void) {
     mock.mover_tx_result = 0u;
     wait.polls_left = 3u;
     assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+
+    /* Beats with different identities take the register path. */
+    metadata.beat_id[1] = 4u;
+    mock.transmit_writes = 0u;
+    wait.polls_left = 3u;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+    assert(mock.transmit_writes != 0u && mock.wire.id[1] == 4u);
+}
+
+/* send_complete waits for the outstanding pull and returns its result; the buffer
+ * read by the pull is the one at the doorbell only if it is unchanged until then. */
+static void test_mover_send_complete(void) {
+    static mock_provider mock;
+    struct cyt_provider_identity identity;
+    struct cyt_provider_packet_metadata metadata = {.beat_count = 2u, .beat_id = {3, 3}};
+    struct cyt_provider_wait wait = {.polls_left = 3u};
+    cyt_provider *provider;
+
+    initialize_mock(&mock, 4, 4, 64, 64, MOVER_FEATURES);
+    provider = open_provider(&mock, &identity);
+    assert(cyt_provider_send_complete(provider, &wait) == CYT_PROVIDER_OK);
+    memset(mover_buffer, 0x11, 92u);
+    mock.hold_pull = true;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+    assert(cyt_provider_send_complete(provider, &wait) == CYT_PROVIDER_TIMEOUT);
+    mock.hold_pull = false;
+    mock.held_pull = false;
+    mover_pull(&mock, 92u | (3u << 16u));
+    wait.polls_left = 3u;
+    assert(cyt_provider_send_complete(provider, &wait) == CYT_PROVIDER_OK);
+    assert(mock.wire.beats == 2u && mock.wire.bytes[1][27] == 0x11u);
+    memset(mover_buffer, 0, 92u);
+    assert(cyt_provider_send_complete(provider, &wait) == CYT_PROVIDER_OK);
+
+    mock.refuse_pull = true;
+    assert(cyt_provider_send(provider, mover_buffer, 92u, &metadata, &wait) == CYT_PROVIDER_OK);
+    wait.polls_left = 3u;
+    assert(cyt_provider_send_complete(provider, &wait) == CYT_PROVIDER_STALE);
+    assert(cyt_provider_send_complete(provider, &wait) == CYT_PROVIDER_OK);
+    mock.refuse_pull = false;
+    mock.mover_tx_result = 0u;
+    printf("mover send_complete: waits for the pull, then returns its result once\n");
 }
 
 /* Oversize requests, unreachable buffers and rebinding. */
@@ -997,6 +1039,31 @@ static void test_mover_receive_edges(void) {
     mock.mover_armed = false;
     assert(cyt_provider_refresh_binding(provider) == CYT_PROVIDER_OK);
 
+    /* A packet of whole attribute words (4 beats, last in the fourth byte). */
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    load_request(&mock);
+    mock.rx_beats = 4u;
+    mock.rx_bytes = 256u;
+    mock.rx_last[12] = false;
+    mock.rx_last[3] = true;
+    mock.rx_present = true;
+    mover_push(&mock);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_OK);
+    assert(length == 256u && metadata.beat_count == 4u && metadata.beat_id[3] == 9u);
+
+    /* A last flag on another beat than the final one is a protocol error. */
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_WOULD_BLOCK);
+    load_request(&mock);
+    mock.rx_last[12] = false;
+    mock.rx_last[8] = true;
+    mock.rx_present = true;
+    mover_push(&mock);
+    assert(cyt_provider_receive(provider, mover_buffer, 832u, &length, &metadata, &wait) ==
+           CYT_PROVIDER_PROTOCOL_ERROR);
+
     unmapped_buffer = unmapped;
     load_request(&mock);
     mock.rx_data_reads = 0u;
@@ -1018,6 +1085,7 @@ int main(void) {
     test_mover_receive_matches_register_path();
     test_mover_send_matches_register_path();
     test_mover_send_completion();
+    test_mover_send_complete();
     test_mover_receive_edges();
     puts("firmware_provider_test: PASS");
     return 0;
