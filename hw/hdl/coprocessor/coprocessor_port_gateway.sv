@@ -169,19 +169,27 @@ module coprocessor_port_gateway #(
     logic [GENERATION_BITS-1:0] recv_buffer_generation;
 
     // Two-entry input buffer on the application send stream. Its head is the
-    // gateway's internal view of the stream (send_*).
+    // gateway's internal view of the stream (send_*). The two slots are used
+    // in turn: push writes skid_write_slot, the head is skid_read_slot.
     logic [1:0] skid_count;
     logic [1:0][STREAM_DATA_BITS-1:0] skid_data;
     logic [1:0][STREAM_DATA_BITS/8-1:0] skid_keep;
     logic [1:0][STREAM_ID_BITS-1:0] skid_id;
     logic [1:0] skid_last;
+    logic [1:0] skid_full;
+    logic [1:0] skid_full_next;
+    // Load enable of each slot: set while the slot holds no beat. A copy of
+    // ~skid_full kept as its own register so the wide enables come straight
+    // from flip-flops.
+    (* max_fanout = 64 *) logic [1:0] skid_capture;
+    logic skid_write_slot;
+    (* max_fanout = 64 *) logic skid_read_slot;
+    logic [1:0] skid_keep_valid;
     logic skid_ready;
     logic skid_open;
     logic skid_push;
     logic skid_pop;
     logic skid_flush;
-    logic skid_slot;
-    logic [1:0] skid_count_next;
     logic skid_open_next;
     logic send_tvalid;
     logic send_head_ready;
@@ -507,37 +515,78 @@ module coprocessor_port_gateway #(
         end
     end
 
-    assign send_tvalid = skid_count != 0;
-    assign send_tdata = skid_data[0];
-    assign send_tkeep = skid_keep[0];
-    assign send_tid = skid_id[0];
-    assign send_tlast = skid_last[0];
+    assign send_tvalid = |skid_full;
+    assign send_tdata = skid_data[skid_read_slot];
+    assign send_tkeep = skid_keep[skid_read_slot];
+    assign send_tid = skid_id[skid_read_slot];
+    assign send_tlast = skid_last[skid_read_slot];
     assign send_tready = send_head_ready && !application_decoupled;
     assign application_send_accept = send_tvalid && send_tready;
-    assign application_send_keep_valid = valid_keep(send_tkeep, send_tlast);
+    // The keep check runs on each slot, so only its one-bit result passes the
+    // head select.
+    assign skid_keep_valid[0] = valid_keep(skid_keep[0], skid_last[0]);
+    assign skid_keep_valid[1] = valid_keep(skid_keep[1], skid_last[1]);
+    assign application_send_keep_valid = skid_keep_valid[skid_read_slot];
 
     // application_send_tready is registered: skid_ready holds the next-cycle
     // admission decision, so it falls one cycle after a fault or decouple.
     // Buffered beats are discarded on a binding fault or decouple, like the
     // send buffer, so a beat accepted in that cycle is never forwarded. The
-    // flush overrides push and pop, which keeps decouple off the payload
-    // enables.
+    // flush overrides push and pop.
+    //
+    // A slot that holds no beat loads the application stream every cycle, so
+    // a pushed beat is already in its slot when push marks it full. The
+    // payload enables are therefore registers, free of the application's
+    // tvalid and of the admission and flush terms. This matters because the
+    // shell is implemented with an application whose send stream is tied
+    // off: logic between the application's tvalid and the payload enables is
+    // constant there, goes untimed in the shell, and the shell's locked
+    // placement then has to carry it for every real application.
     assign application_send_tready = skid_ready;
     assign skid_push = application_send_tvalid && skid_ready;
     assign skid_pop = send_tvalid && send_head_ready;
     assign skid_flush = binding_fault_event || binding_state == STATE_FAULTED ||
                         application_decoupled;
-    assign skid_slot = skid_count == 2'd2 || (skid_count == 2'd1 && !skid_pop);
-    assign skid_count_next = skid_flush ? 2'd0 : skid_count + skid_push - skid_pop;
     assign skid_open_next = skid_flush ? 1'b0 : (skid_push ? !application_send_tlast : skid_open);
+    assign skid_count = {1'b0, skid_full[0]} + {1'b0, skid_full[1]};
+
+    // skid_ready guarantees that the write slot is empty when a beat is
+    // pushed, and the head is the only full slot when one beat is held.
+    always_comb begin
+        skid_full_next = skid_full;
+        if (skid_pop) begin
+            skid_full_next[skid_read_slot] = 1'b0;
+        end
+        if (skid_push) begin
+            skid_full_next[skid_write_slot] = 1'b1;
+        end
+        if (skid_flush) begin
+            skid_full_next = '0;
+        end
+    end
 
     always_ff @(posedge aclk) begin
         if (!aresetn) begin
-            skid_count <= '0;
+            skid_full <= '0;
+            skid_capture <= '1;
+            skid_write_slot <= 1'b0;
+            skid_read_slot <= 1'b0;
             skid_ready <= 1'b0;
             skid_open <= 1'b0;
         end else begin
-            skid_count <= skid_count_next;
+            skid_full <= skid_full_next;
+            skid_capture <= ~skid_full_next;
+            if (skid_flush) begin
+                skid_write_slot <= 1'b0;
+                skid_read_slot <= 1'b0;
+            end else begin
+                if (skid_push) begin
+                    skid_write_slot <= !skid_write_slot;
+                end
+                if (skid_pop) begin
+                    skid_read_slot <= !skid_read_slot;
+                end
+            end
             skid_open <= skid_open_next;
             // Commands and faults change the binding state; reopen admission
             // only once the new state is visible. While quiescing, only the
@@ -545,22 +594,18 @@ module coprocessor_port_gateway #(
             skid_ready <= !skid_flush && !(command_valid && command_ready) && selected_valid &&
                           (binding_state == STATE_READY ||
                            (binding_state == STATE_QUIESCING && skid_open_next)) &&
-                          skid_count_next < 2'd2;
+                          !(&skid_full_next);
         end
     end
 
     always_ff @(posedge aclk) begin
-        if (skid_pop) begin
-            skid_data[0] <= skid_data[1];
-            skid_keep[0] <= skid_keep[1];
-            skid_id[0] <= skid_id[1];
-            skid_last[0] <= skid_last[1];
-        end
-        if (skid_push) begin
-            skid_data[skid_slot] <= application_send_tdata;
-            skid_keep[skid_slot] <= application_send_tkeep;
-            skid_id[skid_slot] <= application_send_tid;
-            skid_last[skid_slot] <= application_send_tlast;
+        for (int slot = 0; slot < 2; slot = slot + 1) begin
+            if (skid_capture[slot]) begin
+                skid_data[slot] <= application_send_tdata;
+                skid_keep[slot] <= application_send_tkeep;
+                skid_id[slot] <= application_send_tid;
+                skid_last[slot] <= application_send_tlast;
+            end
         end
     end
     assign provider_recv_accept = selected_valid && provider_recv_tvalid[selected_index] &&
@@ -1028,6 +1073,24 @@ module coprocessor_port_gateway #(
         application_decoupled |=> !application_send_tready;
     endproperty
     assert property(no_application_stream_after_decouple);
+
+    property input_buffer_capture_tracks_occupancy;
+        @(posedge aclk) disable iff (!aresetn)
+        skid_capture == ~skid_full;
+    endproperty
+    assert property(input_buffer_capture_tracks_occupancy);
+
+    property input_buffer_push_into_empty_slot;
+        @(posedge aclk) disable iff (!aresetn)
+        skid_push |-> !skid_full[skid_write_slot] && !(skid_pop && skid_read_slot == skid_write_slot);
+    endproperty
+    assert property(input_buffer_push_into_empty_slot);
+
+    property input_buffer_head_is_full;
+        @(posedge aclk) disable iff (!aresetn)
+        skid_full != 2'b00 |-> skid_full[skid_read_slot];
+    endproperty
+    assert property(input_buffer_head_is_full);
 
     property stable_provider_stream_under_backpressure;
         @(posedge aclk) disable iff (!aresetn || binding_fault_event || binding_state == STATE_FAULTED)
