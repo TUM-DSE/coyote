@@ -16,6 +16,7 @@ flags = {
     "N_AURORA_AXI": "1",
     "EN_AMC": "0",
     "EN_APU": "0",
+    "EN_CPM_SHIM_PBLOCK": "0",
 }
 
 
@@ -170,6 +171,21 @@ with tempfile.TemporaryDirectory(prefix="coyote-shared-config-") as temp:
         assert_cfg(app, values)
         print(f"SHARED_CONFIGURATION_BUILD_APP_IMPORT_PASS {name}")
 
+    # The CPM shim placement is a shell choice applications inherit; it only
+    # selects implementation constraints, so the HDL is unchanged.
+    shim = config(EN_CPM_SHIM_PBLOCK=1)
+    shim_shell = work / "v80-cpm-shim"
+    result = run_cmake(shim_shell, "v80", shim)
+    assert result.returncode == 0, result.stdout
+    assert_cfg(shim_shell, shim)
+    assert render(shim_shell, "v80") == baseline_by_board["v80"]
+    shim_app = work / "v80-cpm-shim-app"
+    result = run_cmake(shim_app, "v80", shim, app=True, shell_path=shim_shell,
+                       local={"EN_CPM_SHIM_PBLOCK": "0"})
+    assert result.returncode == 0, result.stdout
+    assert_cfg(shim_app, shim)
+    print("SHARED_CONFIGURATION_CPM_SHIM_PASS")
+
     # Exercise the shared CIPS/DDR substrate with the provider enabled, at
     # both PCIe generations and both negotiated storage shapes.
     for name, amc, apu, pcie, depth, beats in (
@@ -256,6 +272,7 @@ with tempfile.TemporaryDirectory(prefix="coyote-shared-config-") as temp:
 
     rejects = [
         ("host-noc-board", "u280", config(EN_HOST_NOC=1), "EN_HOST_NOC requires V80"),
+        ("cpm-shim-board", "u280", config(EN_CPM_SHIM_PBLOCK=1), "EN_CPM_SHIM_PBLOCK is available only on V80"),
         ("raw-stack-mode", "v80", config(EN_NET_RAW=1, NET_RAW_VFPGA_ID=0, EN_STATS=1), "EN_NET_RAW bypasses the network stack"),
         ("aurora-qsfp-conflict", "u280", config(EN_AURORA_1=1, EN_NET_1=1), "EN_AURORA_1 and EN_NET_1 both enabled"),
         ("region-limit-with-pr", "v80", config(N_REGIONS=32, EN_PR=1), "Max 15 vFPGAs supported"),
