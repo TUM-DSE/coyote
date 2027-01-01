@@ -297,6 +297,13 @@ set(EN_HOST_NOC 0 CACHE STRING "Route host DMA streams over the hardened NoC (V8
 # Additionally, on Versal devices, which do not support nested DFX, shell reconfiguration must be disabled if application-level reconfiguration (EN_PR=1) is enabled
 set(EN_SHELL_PBLOCK 1 CACHE STRING "Enable shell pblock (floorplanning and reconfiguration)")
 
+# V80: keep the CPM5 DMA soft shim and the static register slices it feeds in
+# the clock-region row beside the CPM5 (hw/constraints/v80/dynamic/impl/
+# v80_static_cpm_shim.xdc). Without it, a densely floorplanned shell can
+# spread the shim until its internal paths miss the 333 MHz data clock.
+# Applications inherit the setting from their shell.
+set(EN_CPM_SHIM_PBLOCK 0 CACHE STRING "V80: place the CPM5 DMA soft shim beside the CPM5")
+
 ##
 ## CLOCKS
 ##
@@ -1147,6 +1154,16 @@ macro(validation_checks_hw)
         endif()
     endif()
 
+    # Applications take the shell's choice from its export below.
+    if(NOT BUILD_APP)
+        if(NOT EN_CPM_SHIM_PBLOCK MATCHES "^[01]$")
+            message(FATAL_ERROR "EN_CPM_SHIM_PBLOCK must be 0 or 1")
+        endif()
+        if(EN_CPM_SHIM_PBLOCK AND NOT FDEV_NAME STREQUAL "v80")
+            message(FATAL_ERROR "EN_CPM_SHIM_PBLOCK is available only on V80")
+        endif()
+    endif()
+
     if(NOT EN_V80_R5_PROVIDER MATCHES "^[01]$")
         message(FATAL_ERROR "EN_V80_R5_PROVIDER must be 0 or 1")
     endif()
@@ -1935,6 +1952,7 @@ macro(validation_checks_hw)
         set(EN_APU 0)
         set(EN_APU_DIRECT_CTRL 0)
         set(APU_DIRECT_CTRL_STAGES 1)
+        set(EN_CPM_SHIM_PBLOCK 0)
         set(V80_R5_PROVIDER_MAX_PACKET_BEATS 64)
         if(NOT PMTU_BYTES EQUAL -1)
             message(WARNING "PMTU_BYTES is ignored in the app flow; the shell's values are used")
