@@ -18,10 +18,67 @@ proc app_link_integrity_require_retained_regions {summary phase metadata rebuilt
 }
 """
 
+# Designs without a floorplan model have no Pblocks.
+NO_PBLOCKS = """
+proc get_pblocks {args} { return {} }
+"""
+
+# A region floorplan after implementation. Each leaf cell has a LOC (empty when
+# unplaced) and a Pblock (empty when outside every Pblock). Like Vivado,
+# update_design collapses a partition that holds a cell outside every Pblock
+# into ROOT and deletes the partition's Pblock.
+def floorplan(cells):
+    entries = " ".join(f"{{{name}}} {{{{{loc}}} {{{pblock}}}}}" for name, loc, pblock in cells)
+    pblocks = sorted({pblock for _, _, pblock in cells if pblock})
+    return f"""
+set ::mock_pblocks {{{' '.join(pblocks)}}}
+set ::mock_cells [dict create {entries}]
+""" + r"""
+proc get_pblocks {args} {
+    set i [lsearch $args -of_objects]
+    if {$i >= 0} {
+        set cell [lindex $args [expr {$i + 1}]]
+        if {[dict exists $::mock_cells $cell]} { return [lindex [dict get $::mock_cells $cell] 1] }
+        return {}
+    }
+    set name [lindex $args end]
+    if {$name in $::mock_pblocks} { return $name }
+    return {}
+}
+proc get_cells {args} {
+    regexp {NAME =~ (\S+)} [lindex $args [expr {[lsearch $args -filter] + 1}]] -> pattern
+    set out {}
+    dict for {name attrs} $::mock_cells {
+        if {[string match $pattern $name]} { lappend out $name }
+    }
+    return $out
+}
+proc get_property {property cell} {
+    if {$property ne "LOC"} { error "unexpected get_property $property" }
+    return [lindex [dict get $::mock_cells $cell] 0]
+}
+proc add_cells_to_pblock {pblock cells} {
+    puts "CALL add_cells_to_pblock $pblock $cells"
+    foreach cell $cells {
+        dict set ::mock_cells $cell [list [lindex [dict get $::mock_cells $cell] 0] $pblock]
+    }
+}
+proc update_design {args} {
+    puts "CALL update_design $args"
+    set path [lindex $args end]
+    set pblock "pblock_[lindex [split $path /] end]"
+    dict for {name attrs} $::mock_cells {
+        if {[string match "$path/*" $name] && [lindex $attrs 1] eq ""} {
+            set ::mock_pblocks [lsearch -all -inline -not -exact $::mock_pblocks $pblock]
+        }
+    }
+}
+"""
+
 
 def run_flow(
     template, regions=3, configs=1, arch="versal", nested=0, validate_layout=0,
-    build_app=0, require_layout=0, require_pr_verify=0, extra_cfg="",
+    build_app=0, require_layout=0, require_pr_verify=0, extra_cfg="", design=NO_PBLOCKS,
 ):
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
@@ -48,7 +105,7 @@ proc add_dynamic_impl_constraints {{}} {{puts "CALL add_dynamic_impl_constraints
 foreach cmd {{create_project add_files set_property link_design write_checkpoint close_project open_checkpoint update_design lock_design pr_recombine write_device_image write_debug_probes set_param exec}} {{
     proc $cmd {{args}} {{puts "CALL [lindex [info level 0] 0] $args"}}
 }}
-""")
+""" + design)
         (work / "app_link_integrity.tcl").write_text(f"""
 source {{{root}/scripts/dyn/app_link_integrity.tcl}}
 """ + RETAINED_MOCKS + """
@@ -154,6 +211,34 @@ for template in ("dyn/flow_dyn_link_versal.tcl.in", "dyn/flow_dyn_finalize.tcl.i
         assert code != 0 and "CALL " not in output, output
 code, output = run_flow("dyn/flow_dyn_finalize.tcl.in", arch="ultrascale_plus")
 assert code != 0 and "CALL " not in output, output
+
+# Locking keeps every region's Pblock. An unplaced cell of region 1 outside
+# every Pblock (a constant driver) joins region 1's Pblock before the black box.
+regions = [f"inst_shell/inst_dynamic/inst_user_wrapper_{r}" for r in range(3)]
+placed = [(f"{cell}/logic/reg", f"SLICE_X{r}Y0", f"pblock_inst_user_wrapper_{r}_primary")
+          for r, cell in enumerate(regions)]
+parents = [(f"{cell}/edge/reg", f"SLICE_X{r}Y1", f"pblock_inst_user_wrapper_{r}")
+           for r, cell in enumerate(regions)]
+constant = f"{regions[1]}/fifo/VCC"
+code, output = run_flow(
+    "dyn/flow_dyn_finalize.tcl.in", 3, design=floorplan(placed + parents + [(constant, "", "")])
+)
+assert code == 0, output
+assign = output.index(f"CALL add_cells_to_pblock pblock_inst_user_wrapper_1 {constant}")
+assert assign < output.index(f"CALL update_design -black_box -cell {regions[1]}"), output
+assert output.count("CALL add_cells_to_pblock") == 1, output
+assert output.index(f"CALL update_design -black_box -cell {regions[2]}") < output.index("CALL lock_design"), output
+assert "shell_routed_locked.dcp" in output, output
+
+# A placed cell outside every Pblock still collapses its region; the shell is
+# not locked without the region's Pblock.
+stray = (f"{regions[1]}/fifo/reg", "SLICE_X9Y9", "")
+code, output = run_flow(
+    "dyn/flow_dyn_finalize.tcl.in", 3, design=floorplan(placed + parents + [stray])
+)
+assert code != 0 and f"Black box {regions[1]} lost its Pblock pblock_inst_user_wrapper_1" in output, output
+assert "CALL add_cells_to_pblock" not in output and "CALL lock_design" not in output, output
+assert "shell_routed_locked.dcp" not in output, output
 def run_app_link(
     regions, arch="versal", configs=1, validate_layout=0,
     require_layout=0, require_pr_verify=0, extra_cfg="",
@@ -180,7 +265,7 @@ proc add_dynamic_impl_constraints {{}} {{puts "CALL add_dynamic_impl_constraints
 foreach cmd {{create_project add_file add_files set_property link_design write_checkpoint close_project open_checkpoint update_design lock_design read_checkpoint}} {{
     proc $cmd {{args}} {{puts "CALL [lindex [info level 0] 0] $args"}}
 }}
-""")
+""" + NO_PBLOCKS)
         (work / "app_link_integrity.tcl").write_text(f"""
 source {{{root}/scripts/dyn/app_link_integrity.tcl}}
 """ + RETAINED_MOCKS + """

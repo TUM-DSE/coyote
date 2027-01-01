@@ -53,8 +53,9 @@ for {set i 0}  {$i < $cfg(n_config)} {incr i} {
 
     if {[llength $rebuild_regions] > 0} {
         open_checkpoint "$cfg(shell_path)/checkpoints/config_0/shell_routed_c0.dcp"
+        source "${CMAKE_BINARY_DIR}/app_link_integrity.tcl"
         foreach j $rebuild_regions {
-            update_design -black_box -cell inst_shell/inst_dynamic/inst_user_wrapper_$j
+            app_link_integrity_black_box_region inst_shell/inst_dynamic/inst_user_wrapper_$j
         }
         lock_design -level routing
         foreach j $rebuild_regions {

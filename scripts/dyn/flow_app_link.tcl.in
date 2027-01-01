@@ -96,7 +96,7 @@ if {[catch {
                 $retained_partitions $rebuilt_partitions \
                 "$scratch_dir/reference_retained"]
             foreach path $rebuilt_partitions {
-                update_design -black_box -cell $path
+                app_link_integrity_black_box_region $path
             }
             lock_design -level routing
             # The retained modules route and fix static net segments that are

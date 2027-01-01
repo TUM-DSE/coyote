@@ -803,6 +803,40 @@ proc app_link_integrity_validate_and_write {
 }
 
 ######################################################################################
+# Region black boxes.
+######################################################################################
+
+# Turns a region's reconfigurable partition into a black box that keeps its
+# Pblock. Implementation can leave unplaced primitives in a partition outside
+# every Pblock, for example the constant drivers of tied-off pins. With such a
+# cell, update_design collapses the partition into ROOT and deletes its Pblock,
+# and the locked design no longer floorplans the region. Those cells therefore
+# join the partition's Pblock first, and the Pblock must survive the black box.
+# A partition without a Pblock of the floorplan's name is black-boxed as is.
+proc app_link_integrity_black_box_region {path} {
+    set pblock_name "pblock_[lindex [split $path /] end]"
+    set pblock [get_pblocks -quiet $pblock_name]
+    if {[llength $pblock] == 1} {
+        set unassigned {}
+        foreach cell [get_cells -quiet -hierarchical \
+                -filter "NAME =~ $path/* && IS_PRIMITIVE == 1"] {
+            if {[get_property LOC $cell] eq "" &&
+                [llength [get_pblocks -quiet -of_objects $cell]] == 0} {
+                lappend unassigned $cell
+            }
+        }
+        if {[llength $unassigned] > 0} {
+            puts "INFO: $pblock_name takes [llength $unassigned] unplaced cells of $path outside every Pblock"
+            add_cells_to_pblock $pblock $unassigned
+        }
+    }
+    update_design -black_box -cell $path
+    if {[llength $pblock] == 1 && [llength [get_pblocks -quiet $pblock_name]] != 1} {
+        error "Black box $path lost its Pblock $pblock_name"
+    }
+}
+
+######################################################################################
 # Retained application regions.
 #
 # An application build may implement only some regions. Every other region

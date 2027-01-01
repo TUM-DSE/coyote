@@ -2820,6 +2820,7 @@ macro(gen_targets)
             DEPENDS
                 ${CMAKE_BINARY_DIR}/checkpoints/config_0/shell_routed_c0.dcp
                 ${CMAKE_BINARY_DIR}/base.tcl
+                ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                 ${CMAKE_BINARY_DIR}/flow_dyn_finalize.tcl
         )
       endif()
@@ -2994,6 +2995,7 @@ macro(gen_targets)
                     ${DEP_DCP_COMP_COMPLETION}
                     ${DEP_IMPLEMENTATION_INPUTS}
                     ${CMAKE_BINARY_DIR}/base.tcl
+                    ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                     ${CMAKE_BINARY_DIR}/flow_app.tcl
             )
         else()
@@ -3009,6 +3011,7 @@ macro(gen_targets)
                         ${DEP_DCP_COMP_COMPLETION}
                         ${DEP_IMPLEMENTATION_INPUTS}
                         ${CMAKE_BINARY_DIR}/base.tcl
+                        ${CMAKE_BINARY_DIR}/app_link_integrity.tcl
                         ${CMAKE_BINARY_DIR}/flow_dyn.tcl
                 )
             # Versal devices, however, do not support nested DFX, and as such, no shell subdivision/recombination

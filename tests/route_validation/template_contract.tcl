@@ -490,7 +490,7 @@ foreach dyn_link_path [list $dyn_link_ultrascale_path $dyn_link_versal_path] {
     }
 }
 set dyn_finalize [read_source $dyn_finalize_path]
-foreach required {update_design lock_design shell_routed_locked.dcp dynamic_finalize_complete} {
+foreach required {app_link_integrity_black_box_region lock_design shell_routed_locked.dcp dynamic_finalize_complete} {
     require_text $dyn_finalize $required $dyn_finalize_path
 }
 foreach forbidden {link_design opt_design place_design phys_opt_design route_design report_and_validate_routed_design write_bitstream write_device_image} {
