@@ -60,7 +60,11 @@ int mmu_handler_gup(struct vfpga_dev *device, uint64_t vaddr, uint64_t len, int3
         ret_val = -EFAULT;
         goto out_mm;
     }
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
+    hugepages = vma_is_hugetlb(vma_area_init);
+#else
     hugepages = is_vm_hugetlb_page(vma_area_init);
+#endif
     mmap_read_unlock(curr_mm);
     struct tlb_metadata *tlb_meta = hugepages ? bd_data->ltlb_meta : bd_data->stlb_meta;
 
